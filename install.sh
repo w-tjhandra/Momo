@@ -25,7 +25,7 @@ PLASMOID_DEST="$HOME/.local/share/plasma/plasmoids/$PLASMOID_ID"
 KPACKAGE_LINK="$HOME/.local/share/kpackage/generic/$PLASMOID_ID"
 BIN_DEST="$HOME/.local/bin/momo"
 APP_DEST="$HOME/.local/bin/momo-app"
-DESKTOP_DEST="$HOME/.local/share/applications/momo-app.desktop"
+DESKTOP_DEST="${XDG_DATA_HOME:-$HOME/.local/share}/applications/momo-app.desktop"
 
 if [[ "$SYSTEM_MODE" -eq 1 ]]; then
     QML_PLUGIN_DEST="/usr/lib/qt6/qml/org/momo/monitor"
@@ -38,10 +38,14 @@ cargo build --release --workspace --manifest-path "$ROOT_DIR/Cargo.toml"
 
 echo "==> Installing CLI & standalone app -> $HOME/.local/bin"
 mkdir -p "$(dirname "$BIN_DEST")" "$(dirname "$DESKTOP_DEST")"
-cp "$ROOT_DIR/target/release/momo" "$BIN_DEST"
-cp "$ROOT_DIR/target/release/momo-app" "$APP_DEST"
-chmod +x "$BIN_DEST" "$APP_DEST"
-cp "$ROOT_DIR/integrations/desktop/momo-app.desktop" "$DESKTOP_DEST"
+install -m 755 "$ROOT_DIR/target/release/momo" "$BIN_DEST"
+install -m 755 "$ROOT_DIR/target/release/momo-app" "$APP_DEST"
+launcher=$(mktemp "${DESKTOP_DEST}.XXXXXX")
+trap 'rm -f "$launcher"' EXIT
+"$APP_DEST" --print-desktop-entry > "$launcher"
+chmod 644 "$launcher"
+mv -f "$launcher" "$DESKTOP_DEST"
+trap - EXIT
 
 if [[ "$APP_ONLY" -eq 1 ]]; then
     echo ""
@@ -50,7 +54,7 @@ if [[ "$APP_ONLY" -eq 1 ]]; then
     echo "  - App:     $APP_DEST"
     echo "  - Desktop: $DESKTOP_DEST"
     echo ""
-    echo "Run 'momo-app' (or launch 'Momo System Monitor' from your app menu)."
+    echo "Launch 'Momo System Monitor' from your app menu. Settings > General > Start Momo at login is optional."
     echo "For Waybar/Polybar/XFCE integrations, see the integrations/ directory."
     exit 0
 fi

@@ -1,6 +1,8 @@
 use eframe::egui;
 use std::sync::atomic::AtomicIsize;
-use std::sync::mpsc::{self, Receiver, Sender};
+#[cfg(target_os = "linux")]
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -8,16 +10,16 @@ pub enum TrayCommand {
     ToggleWindow,
     TogglePopup,
     OpenSettings,
-    #[allow(dead_code)]
-    ToggleTaskbarMode,
+    #[cfg(windows)]
+    ToggleMode,
     ActivateProfile(String),
+    #[cfg(target_os = "linux")]
     OpenSystemMonitor,
     Quit,
 }
 
 pub struct TrayHandle {
     pub rx: Receiver<TrayCommand>,
-    pub tx: Sender<TrayCommand>,
     #[cfg(target_os = "linux")]
     _linux_handle: Option<ksni::Handle<LinuxTray>>,
     #[cfg(windows)]
@@ -135,7 +137,6 @@ pub fn spawn_tray(
     service.spawn();
     TrayHandle {
         rx,
-        tx,
         _linux_handle: Some(handle),
     }
 }
@@ -170,7 +171,7 @@ pub fn spawn_tray(
     profiles: Vec<(String, String)>,
     eframe_hwnd: Arc<AtomicIsize>,
 ) -> TrayHandle {
-    use crate::win_taskbar::{close_eframe_window, wake_eframe_window};
+    use crate::platform::{close_eframe_window, wake_eframe_window};
     use std::collections::HashMap;
     use std::sync::atomic::Ordering;
     use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
@@ -181,7 +182,7 @@ pub fn spawn_tray(
 
     let item_toggle_win = MenuItem::new("Show / Hide Bar", true, None);
     let item_toggle_popup = MenuItem::new("Toggle Popup", true, None);
-    let item_taskbar_mode = MenuItem::new("Toggle Taskbar / Floating Mode", true, None);
+    let item_taskbar_mode = MenuItem::new("Toggle Island / Floating Mode", true, None);
     let item_settings = MenuItem::new("Settings", true, None);
     let item_sysmon = MenuItem::new("Open Task Manager", true, None);
     let item_quit = MenuItem::new("Quit", true, None);
@@ -233,7 +234,7 @@ pub fn spawn_tray(
         } else if ev.id == id_popup {
             Some(TrayCommand::TogglePopup)
         } else if ev.id == id_taskbar {
-            Some(TrayCommand::ToggleTaskbarMode)
+            Some(TrayCommand::ToggleMode)
         } else if ev.id == id_settings {
             Some(TrayCommand::OpenSettings)
         } else {
@@ -253,6 +254,7 @@ pub fn spawn_tray(
     TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
         if let TrayIconEvent::Click {
             button: MouseButton::Left,
+            button_state: tray_icon::MouseButtonState::Up,
             ..
         } = ev
         {
@@ -271,7 +273,6 @@ pub fn spawn_tray(
 
     TrayHandle {
         rx,
-        tx,
         _win_tray: tray,
     }
 }
@@ -283,5 +284,5 @@ pub fn spawn_tray(
     _eframe_hwnd: Arc<AtomicIsize>,
 ) -> TrayHandle {
     let (tx, rx) = mpsc::channel();
-    TrayHandle { rx, tx }
+    TrayHandle { rx }
 }

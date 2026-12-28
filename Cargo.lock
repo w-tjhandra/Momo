@@ -1445,6 +1445,8 @@ dependencies = [
  "num-traits",
  "png 0.18.1",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1783,13 +1785,22 @@ dependencies = [
 name = "momo-app"
 version = "1.0.0"
 dependencies = [
+ "dbus",
  "eframe",
+ "image",
  "ksni",
+ "libc",
  "momo-core",
  "raw-window-handle",
  "serde_json",
  "tray-icon",
+ "url",
+ "wayland-client",
+ "wayland-protocols",
+ "windows",
  "windows-sys 0.59.0",
+ "winit",
+ "x11rb",
 ]
 
 [[package]]

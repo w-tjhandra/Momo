@@ -132,8 +132,13 @@ impl Default for Thresholds {
     }
 }
 
-fn default_true() -> bool {
-    true
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiMode {
+    #[default]
+    #[serde(rename = "island")]
+    DynamicIsland,
+    #[serde(rename = "floating")]
+    Floating,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,8 +157,17 @@ pub struct EngineConfig {
     pub critical_color: String,
     pub thresholds: Thresholds,
     pub allow_wake_suspended_gpu: bool,
-    #[serde(default = "default_true")]
-    pub windows_taskbar_embed: bool,
+    pub ui_mode: UiMode,
+    pub show_mascot: bool,
+    pub hover_to_expand: bool,
+    pub show_clock: bool,
+    pub compact_music: bool,
+    pub always_on_top: bool,
+    pub show_lyrics: bool,
+    pub lyrics_offset_ms: i32,
+    pub speech_bubbles: bool,
+    pub sleep_after_secs: u32,
+    pub auto_hide_fullscreen: bool,
 }
 
 impl Default for EngineConfig {
@@ -285,7 +299,17 @@ impl Default for EngineConfig {
             critical_color: "#da4453".into(),
             thresholds: Thresholds::default(),
             allow_wake_suspended_gpu: false,
-            windows_taskbar_embed: true,
+            ui_mode: UiMode::DynamicIsland,
+            show_mascot: true,
+            hover_to_expand: false,
+            show_clock: true,
+            compact_music: true,
+            always_on_top: true,
+            show_lyrics: true,
+            lyrics_offset_ms: 0,
+            speech_bubbles: true,
+            sleep_after_secs: 90,
+            auto_hide_fullscreen: true,
         }
     }
 }
@@ -441,8 +465,8 @@ pub fn save_config_to(path: &std::path::Path, cfg: &EngineConfig) -> Result<(), 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create config dir failed: {}", e))?;
     }
-    let json = serde_json::to_string_pretty(cfg)
-        .map_err(|e| format!("serialize config failed: {}", e))?;
+    let json =
+        serde_json::to_string_pretty(cfg).map_err(|e| format!("serialize config failed: {}", e))?;
 
     let tmp_path = path.with_extension("json.tmp");
     if fs::write(&tmp_path, &json).is_ok() {
@@ -512,4 +536,23 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+}
+#[test]
+fn legacy_config_gets_island_defaults() {
+    let c: EngineConfig =
+        serde_json::from_str(r#"{"windows_taskbar_embed":true,"update_interval_ms":1234}"#)
+            .unwrap();
+    let j = serde_json::to_value(&c).unwrap();
+    assert_eq!(j["ui_mode"], "island");
+    assert_eq!(j["show_mascot"], true);
+    assert_eq!(j["show_clock"], true);
+    assert_eq!(j["compact_music"], true);
+    assert_eq!(j["always_on_top"], true);
+    assert_eq!(j["show_lyrics"], true);
+    assert_eq!(j["lyrics_offset_ms"], 0);
+    assert_eq!(j["speech_bubbles"], true);
+    assert_eq!(j["sleep_after_secs"], 90);
+    assert_eq!(j["hover_to_expand"], false);
+    assert_eq!(j["auto_hide_fullscreen"], true);
+    assert_eq!(c.update_interval_ms, 1234);
 }

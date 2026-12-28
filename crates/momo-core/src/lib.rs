@@ -331,6 +331,12 @@ impl MomoEngine {
         cvar.notify_all();
     }
 
+    /// Read a consistent pair once per sample, not once per animation frame.
+    pub fn snapshot(&self) -> Option<(RawSnapshot, FormattedSnapshot)> {
+        let st = self.shared.0.lock().ok()?;
+        st.first_sample_ms.map(|_| (st.raw.clone(), st.formatted.clone()))
+    }
+
     pub fn compact_json(&self) -> String {
         let (lock, _) = &*self.shared;
         lock.lock()

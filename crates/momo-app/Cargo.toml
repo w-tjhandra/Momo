@@ -9,8 +9,10 @@ name = "momo-app"
 path = "src/main.rs"
 
 [dependencies]
+raw-window-handle = "0.6"
 momo-core = { path = "../momo-core" }
 serde_json.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 eframe = { version = "0.31", default-features = false, features = [
     "glow",
     "default_fonts",
@@ -19,16 +21,24 @@ eframe = { version = "0.31", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+x11rb = { version = "0.13", features = ["randr", "screensaver"] }
+winit = { version = "0.30", default-features = false, features = ["x11"] }
 ksni = "0.2"
+dbus = "0.9"
+url = "2"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.19"
-raw-window-handle = "0.6"
+windows = { version = "0.58", features = ["Media_Control", "Storage_Streams", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_WinRT"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
