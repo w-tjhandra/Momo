@@ -26,19 +26,25 @@ fn main() -> eframe::Result {
     let decorated = args.iter().any(|a| a == "--decorated");
 
     let config = momo_core::load_config();
-    let taskbar_mode = cfg!(windows) && !force_floating && !decorated && config.windows_taskbar_embed;
-    let start_visible = !start_minimized && !taskbar_mode;
+    let taskbar_mode =
+        cfg!(windows) && !force_floating && !decorated && config.windows_taskbar_embed;
+    let start_hidden = start_minimized || taskbar_mode;
 
-    let viewport = egui::ViewportBuilder::default()
+    // On Windows, eframe forces Frame 1 visible so hiding before Frame 1 breaks winit's
+    // initial paint. Start off-screen instead, then hide cleanly right after Frame 1.
+    let mut viewport = egui::ViewportBuilder::default()
         .with_title("Momo")
         .with_inner_size([460.0, 38.0])
         .with_min_inner_size([220.0, 34.0])
         .with_decorations(decorated)
         .with_transparent(true)
         .with_always_on_top()
-        .with_visible(start_visible)
         .with_taskbar(false)
         .with_resizable(true);
+
+    if start_hidden {
+        viewport = viewport.with_position(egui::pos2(-10_000.0, -10_000.0));
+    }
 
     let options = eframe::NativeOptions {
         viewport,

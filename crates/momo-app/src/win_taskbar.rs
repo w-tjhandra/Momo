@@ -1,7 +1,20 @@
 use crate::tray::TrayCommand;
 use eframe::egui;
 use momo_core::CompactItem;
+use std::sync::atomic::AtomicIsize;
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
+
+#[cfg(not(windows))]
+pub fn wake_eframe_window(_hwnd: isize, ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.request_repaint();
+}
+
+#[cfg(not(windows))]
+pub fn close_eframe_window(_hwnd: isize, ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+}
 
 #[cfg(not(windows))]
 #[derive(Clone, Default)]
@@ -22,7 +35,12 @@ impl TaskbarHandle {
 }
 
 #[cfg(not(windows))]
-pub fn spawn_taskbar(_ctx: egui::Context, _tx: Sender<TrayCommand>, _enabled: bool) -> TaskbarHandle {
+pub fn spawn_taskbar(
+    _ctx: egui::Context,
+    _tx: Sender<TrayCommand>,
+    _eframe_hwnd: Arc<AtomicIsize>,
+    _enabled: bool,
+) -> TaskbarHandle {
     TaskbarHandle
 }
 
@@ -30,8 +48,8 @@ pub fn spawn_taskbar(_ctx: egui::Context, _tx: Sender<TrayCommand>, _enabled: bo
 mod win {
     use super::*;
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
     use std::thread;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -52,20 +70,41 @@ mod win {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW,
-        FindWindowW, GetMessageW, GetWindowLongPtrW, GetWindowRect, KillTimer, LoadCursorW,
-        PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, CREATESTRUCTW,
-        GWLP_USERDATA, HWND_TOP, IDC_HAND, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-        SW_HIDE, SW_SHOWNA, ULW_ALPHA, WM_APP, WM_DESTROY, WM_LBUTTONUP,
-        WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_CHILD,
-        WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_VISIBLE,
+        FindWindowW, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
+        GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
+        RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+        ShowWindow, TranslateMessage, UpdateLayeredWindow, CREATESTRUCTW, GWLP_USERDATA,
+        HWND_TOPMOST, IDC_HAND, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        SW_HIDE, SW_SHOW, SW_SHOWNA, ULW_ALPHA, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP,
+        WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
     };
 
     const WM_MOUSELEAVE: u32 = 0x02A3;
-
     const WM_APP_UPDATE: u32 = WM_APP + 1;
     const WM_APP_QUIT: u32 = WM_APP + 2;
     const TIMER_MAINTENANCE: usize = 1;
+
+    pub fn wake_eframe_window(hwnd: isize, ctx: &egui::Context) {
+        if hwnd != 0 {
+            unsafe {
+                ShowWindow(hwnd as HWND, SW_SHOW);
+                SetForegroundWindow(hwnd as HWND);
+            }
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.request_repaint();
+    }
+
+    pub fn close_eframe_window(hwnd: isize, ctx: &egui::Context) {
+        if hwnd != 0 {
+            unsafe {
+                ShowWindow(hwnd as HWND, SW_SHOW);
+                PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0);
+            }
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
 
     fn wide_null(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -106,6 +145,23 @@ mod win {
         }
     }
 
+    unsafe fn is_fullscreen_active(shell_tray: HWND, own_hwnd: HWND, eframe_hwnd: HWND) -> bool {
+        let fg = GetForegroundWindow();
+        if fg.is_null() || fg == shell_tray || fg == own_hwnd || fg == eframe_hwnd {
+            return false;
+        }
+        let mut fg_rect: RECT = std::mem::zeroed();
+        if GetWindowRect(fg, &mut fg_rect) == 0 {
+            return false;
+        }
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let sh = GetSystemMetrics(SM_CYSCREEN);
+        if sw <= 0 || sh <= 0 {
+            return false;
+        }
+        fg_rect.left <= 0 && fg_rect.top <= 0 && fg_rect.right >= sw && fg_rect.bottom >= sh
+    }
+
     struct Shared {
         items: Mutex<Vec<CompactItem>>,
         enabled: AtomicBool,
@@ -113,6 +169,7 @@ mod win {
         shutting_down: AtomicBool,
         hwnd: AtomicIsize,
         parent_tray: AtomicIsize,
+        eframe_hwnd: Arc<AtomicIsize>,
         tx: Sender<TrayCommand>,
         ctx: egui::Context,
     }
@@ -153,7 +210,7 @@ mod win {
 
         pub fn popup_anchor_logical(&self, popup_w: f32, popup_h: f32) -> Option<(f32, f32)> {
             let hwnd = self.shared.hwnd.load(Ordering::Relaxed) as HWND;
-            let tray = self.shared.parent_tray.load(Ordering::Relaxed) as HWND;
+            let tray = find_shell_tray();
             if tray.is_null() {
                 return None;
             }
@@ -166,7 +223,7 @@ mod win {
                 let dpi = GetDpiForWindow(tray).max(96) as f32;
                 let scale = dpi / 96.0;
 
-                let right_px = if !hwnd.is_null() {
+                let right_px = if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
                     let mut r: RECT = std::mem::zeroed();
                     if GetWindowRect(hwnd, &mut r) != 0 {
                         r.right as f32
@@ -328,8 +385,28 @@ mod win {
             let tray = find_shell_tray();
             if tray.is_null() {
                 self.shared.attached.store(false, Ordering::Relaxed);
+                unsafe {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
                 return;
             }
+
+            let eframe_hwnd = self.shared.eframe_hwnd.load(Ordering::Relaxed) as HWND;
+            let mut tray_rect: RECT = unsafe { std::mem::zeroed() };
+            let tray_visible = unsafe {
+                IsWindowVisible(tray) != 0 && GetWindowRect(tray, &mut tray_rect) != 0
+            };
+            let bar_h = tray_rect.bottom - tray_rect.top;
+            if !tray_visible
+                || bar_h < 20
+                || unsafe { is_fullscreen_active(tray, hwnd, eframe_hwnd) }
+            {
+                unsafe {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+                return;
+            }
+
             self.shared.parent_tray.store(tray as isize, Ordering::Relaxed);
             self.shared.attached.store(true, Ordering::Relaxed);
 
@@ -337,11 +414,6 @@ mod win {
             self.ensure_fonts(dpi);
             self.light_theme = system_uses_light_theme();
 
-            let mut tray_rect: RECT = unsafe { std::mem::zeroed() };
-            if unsafe { GetWindowRect(tray, &mut tray_rect) } == 0 {
-                return;
-            }
-            let bar_h = (tray_rect.bottom - tray_rect.top).max(24);
             let scale = dpi as f32 / 96.0;
             let pad_x = (10.0 * scale).round() as i32;
             let right_margin = (6.0 * scale).round() as i32;
@@ -377,43 +449,40 @@ mod win {
                     }
                 }
 
+                // Anchor right edge left of TrayNotifyWnd (validate rect for Windows 11 compatibility).
                 let notify = find_tray_notify(tray);
-                let notify_left_local = if !notify.is_null() {
+                let mut anchor_right = tray_rect.right - (250.0 * scale) as i32;
+                if !notify.is_null() {
                     let mut nr: RECT = std::mem::zeroed();
-                    if GetWindowRect(notify, &mut nr) != 0 {
-                        nr.left - tray_rect.left
-                    } else {
-                        (tray_rect.right - tray_rect.left) - (160.0 * scale) as i32
+                    if GetWindowRect(notify, &mut nr) != 0
+                        && nr.right > nr.left
+                        && nr.left > tray_rect.left + (180.0 * scale) as i32
+                        && nr.left < tray_rect.right - (20.0 * scale) as i32
+                    {
+                        anchor_right = nr.left;
                     }
-                } else {
-                    (tray_rect.right - tray_rect.left) - (160.0 * scale) as i32
-                };
+                }
 
-                let total_w = (text_w + pad_x * 2).max((48.0 * scale) as i32);
-                let max_avail = (notify_left_local - right_margin - 4).max(40);
+                let total_w = (text_w + pad_x * 2).max((52.0 * scale) as i32);
+                let max_avail = (anchor_right - right_margin - tray_rect.left - 8).max(48);
                 let final_w = total_w.min(max_avail);
-                let x = (notify_left_local - final_w - right_margin).max(4);
-                let y = 0;
-
-                SetWindowPos(
-                    hwnd,
-                    HWND_TOP,
-                    x,
-                    y,
-                    final_w,
-                    bar_h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
+                let screen_x = (anchor_right - final_w - right_margin).max(tray_rect.left + 8);
+                let screen_y = tray_rect.top;
 
                 let (dib_bmp, dib_bits) = create_argb_dib(mem_dc, final_w, bar_h);
                 let (mask_bmp, mask_bits) = create_argb_dib(mask_dc, final_w, bar_h);
 
-                if !dib_bmp.is_null() && !mask_bmp.is_null() && !dib_bits.is_null() && !mask_bits.is_null() {
+                if !dib_bmp.is_null()
+                    && !mask_bmp.is_null()
+                    && !dib_bits.is_null()
+                    && !mask_bits.is_null()
+                {
                     let old_dib = SelectObject(mem_dc, dib_bmp as *mut c_void);
                     let old_mask = SelectObject(mask_dc, mask_bmp as *mut c_void);
 
                     let pixel_count = (final_w * bar_h) as usize;
-                    let out_pixels = std::slice::from_raw_parts_mut(dib_bits as *mut u32, pixel_count);
+                    let out_pixels =
+                        std::slice::from_raw_parts_mut(dib_bits as *mut u32, pixel_count);
                     let mask_pixels =
                         std::slice::from_raw_parts_mut(mask_bits as *mut u32, pixel_count);
 
@@ -421,12 +490,12 @@ mod win {
                     let bg_pixel: u32 = 0x0100_0000;
                     out_pixels.fill(bg_pixel);
 
-                    // Draw subtle rounded hover pill.
+                    // Subtle rounded hover pill matching Windows 10/11 taskbar feel.
                     if self.hovered {
                         let (ha, hr, hg, hb): (u8, u8, u8, u8) = if self.light_theme {
                             (22, 0, 0, 0)
                         } else {
-                            (26, 255, 255, 255)
+                            (28, 255, 255, 255)
                         };
                         let pr = (hr as u32 * ha as u32) / 255;
                         let pg = (hg as u32 * ha as u32) / 255;
@@ -462,7 +531,7 @@ mod win {
                         }
                     }
 
-                    // Draw each run into the black/white coverage mask and composite premultiplied ARGB.
+                    // Draw each run into a coverage mask and composite premultiplied ARGB.
                     let text_y = ((bar_h - max_text_h) / 2).max(0);
                     let mut cur_x = pad_x;
                     SetBkMode(mask_dc, OPAQUE as i32);
@@ -497,7 +566,6 @@ mod win {
                             let row = py * stride;
                             for px in x0..x1 {
                                 let m = mask_pixels[row + px];
-                                // Extract luminance coverage from grayscale mask.
                                 let mr = (m >> 16) & 0xFF;
                                 let mg = (m >> 8) & 0xFF;
                                 let mb = m & 0xFF;
@@ -526,7 +594,10 @@ mod win {
                         cur_x += *w;
                     }
 
-                    let dst_pt = POINT { x, y };
+                    let dst_pt = POINT {
+                        x: screen_x,
+                        y: screen_y,
+                    };
                     let size = SIZE {
                         cx: final_w,
                         cy: bar_h,
@@ -548,6 +619,17 @@ mod win {
                         0,
                         &blend,
                         ULW_ALPHA,
+                    );
+
+                    // Keep the layered overlay above Windows 11's XAML taskbar without stealing focus.
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        screen_x,
+                        screen_y,
+                        final_w,
+                        bar_h,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
 
                     SelectObject(mask_dc, old_mask);
@@ -647,7 +729,14 @@ mod win {
 
     fn find_tray_notify(shell_tray: HWND) -> HWND {
         let class_name = wide_null("TrayNotifyWnd");
-        unsafe { FindWindowExW(shell_tray, std::ptr::null_mut(), class_name.as_ptr(), std::ptr::null()) }
+        unsafe {
+            FindWindowExW(
+                shell_tray,
+                std::ptr::null_mut(),
+                class_name.as_ptr(),
+                std::ptr::null(),
+            )
+        }
     }
 
     unsafe extern "system" fn wnd_proc(
@@ -678,13 +767,6 @@ mod win {
                 0
             }
             WM_TIMER => {
-                let current_tray = find_shell_tray();
-                let tracked_tray = state.shared.parent_tray.load(Ordering::Relaxed) as HWND;
-                if current_tray != tracked_tray {
-                    // explorer.exe restarted: close this window so outer loop re-attaches.
-                    DestroyWindow(hwnd);
-                    return 0;
-                }
                 state.render(hwnd);
                 0
             }
@@ -715,12 +797,18 @@ mod win {
             }
             WM_LBUTTONUP => {
                 let _ = state.shared.tx.send(TrayCommand::TogglePopup);
-                state.shared.ctx.request_repaint();
+                wake_eframe_window(
+                    state.shared.eframe_hwnd.load(Ordering::Relaxed),
+                    &state.shared.ctx,
+                );
                 0
             }
             WM_RBUTTONUP => {
                 let _ = state.shared.tx.send(TrayCommand::OpenSettings);
-                state.shared.ctx.request_repaint();
+                wake_eframe_window(
+                    state.shared.eframe_hwnd.load(Ordering::Relaxed),
+                    &state.shared.ctx,
+                );
                 0
             }
             WM_DESTROY => {
@@ -742,6 +830,7 @@ mod win {
     pub fn spawn_taskbar(
         ctx: egui::Context,
         tx: Sender<TrayCommand>,
+        eframe_hwnd: Arc<AtomicIsize>,
         enabled: bool,
     ) -> TaskbarHandle {
         let shared = Arc::new(Shared {
@@ -751,6 +840,7 @@ mod win {
             shutting_down: AtomicBool::new(false),
             hwnd: AtomicIsize::new(0),
             parent_tray: AtomicIsize::new(0),
+            eframe_hwnd,
             tx,
             ctx,
         });
@@ -759,7 +849,7 @@ mod win {
         let _ = thread::Builder::new()
             .name("momo-taskbar".into())
             .spawn(move || unsafe {
-                let class_name = wide_null("MomoTaskbarEmbedClass");
+                let class_name = wide_null("MomoTaskbarOverlayClass");
                 let title = wide_null("MomoTaskbar");
                 let hinst = GetModuleHandleW(std::ptr::null());
 
@@ -783,24 +873,27 @@ mod win {
                     if thread_shared.shutting_down.load(Ordering::Relaxed) {
                         break;
                     }
-                    let shell_tray = find_shell_tray();
-                    if shell_tray.is_null() {
-                        thread::sleep(std::time::Duration::from_millis(1000));
-                        continue;
-                    }
 
-                    let dpi = GetDpiForWindow(shell_tray).max(96);
+                    let shell_tray = find_shell_tray();
+                    let dpi = if !shell_tray.is_null() {
+                        GetDpiForWindow(shell_tray).max(96)
+                    } else {
+                        96
+                    };
+
                     let state = Box::new(WinState::new(Arc::clone(&thread_shared), dpi));
                     let state_ptr = Box::into_raw(state);
 
-                    let style = WS_CHILD | WS_CLIPSIBLINGS | if thread_shared.enabled.load(Ordering::Relaxed) {
-                        WS_VISIBLE
-                    } else {
-                        0
-                    };
+                    // Top-level layered popup docks cleanly above Windows 11's XAML taskbar.
+                    let style = WS_POPUP
+                        | if thread_shared.enabled.load(Ordering::Relaxed) {
+                            WS_VISIBLE
+                        } else {
+                            0
+                        };
 
                     let hwnd = CreateWindowExW(
-                        WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+                        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                         class_name.as_ptr(),
                         title.as_ptr(),
                         style,
@@ -808,7 +901,7 @@ mod win {
                         0,
                         120,
                         40,
-                        shell_tray,
+                        std::ptr::null_mut(),
                         std::ptr::null_mut(),
                         hinst,
                         state_ptr as *mut c_void,
@@ -821,12 +914,7 @@ mod win {
                     }
 
                     thread_shared.hwnd.store(hwnd as isize, Ordering::Relaxed);
-                    thread_shared
-                        .parent_tray
-                        .store(shell_tray as isize, Ordering::Relaxed);
-                    thread_shared.attached.store(true, Ordering::Relaxed);
-
-                    SetTimer(hwnd, TIMER_MAINTENANCE, 1000, None);
+                    SetTimer(hwnd, TIMER_MAINTENANCE, 400, None);
                     PostMessageW(hwnd, WM_APP_UPDATE, 0, 0);
 
                     let mut msg: MSG = std::mem::zeroed();
@@ -838,7 +926,6 @@ mod win {
                     if thread_shared.shutting_down.load(Ordering::Relaxed) {
                         break;
                     }
-                    // If explorer restarted, briefly wait and re-attach to the new taskbar.
                     thread::sleep(std::time::Duration::from_millis(800));
                 }
             });
@@ -848,4 +935,4 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{spawn_taskbar, TaskbarHandle};
+pub use win::{close_eframe_window, spawn_taskbar, wake_eframe_window, TaskbarHandle};

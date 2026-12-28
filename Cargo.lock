@@ -1786,6 +1786,7 @@ dependencies = [
  "eframe",
  "ksni",
  "momo-core",
+ "raw-window-handle",
  "serde_json",
  "tray-icon",
  "windows-sys 0.59.0",

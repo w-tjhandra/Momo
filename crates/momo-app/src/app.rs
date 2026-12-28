@@ -9,6 +9,7 @@ use momo_core::{
     MomoEngine, PopupGroup, Visibility,
 };
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +77,12 @@ pub struct MomoApp {
     profiles: ProfilesStore,
     tray: TrayHandle,
     taskbar: TaskbarHandle,
+    #[allow(dead_code)]
+    eframe_hwnd: Arc<AtomicIsize>,
     taskbar_mode: bool,
+    hide_after_init: bool,
+    frames_rendered: u32,
+    needs_onscreen_pos: bool,
     view: ViewMode,
     settings_tab: SettingsTab,
     visible: bool,
@@ -87,6 +93,24 @@ pub struct MomoApp {
     new_profile_name: String,
     last_resize: Option<(u32, u32)>,
     status_msg: Option<String>,
+}
+
+fn extract_win32_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(wh) = cc.window_handle() {
+            if let RawWindowHandle::Win32(h) = wh.as_raw() {
+                return h.hwnd.get();
+            }
+        }
+        0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cc;
+        0
+    }
 }
 
 impl MomoApp {
@@ -109,9 +133,19 @@ impl MomoApp {
             .map(|p| (p.id.clone(), p.name.clone()))
             .collect();
 
-        let tray = spawn_tray(cc.egui_ctx.clone(), tray_profiles);
+        let eframe_hwnd = Arc::new(AtomicIsize::new(extract_win32_hwnd(cc)));
+        let tray = spawn_tray(
+            cc.egui_ctx.clone(),
+            tray_profiles,
+            Arc::clone(&eframe_hwnd),
+        );
         let taskbar_mode = cfg!(windows) && !force_floating && config.windows_taskbar_embed;
-        let taskbar = spawn_taskbar(cc.egui_ctx.clone(), tray.tx.clone(), taskbar_mode);
+        let taskbar = spawn_taskbar(
+            cc.egui_ctx.clone(),
+            tray.tx.clone(),
+            Arc::clone(&eframe_hwnd),
+            taskbar_mode,
+        );
 
         let mut engine_raw = MomoEngine::new();
         engine_raw.configure(config.clone());
@@ -130,6 +164,7 @@ impl MomoApp {
             }
             ctx_cb.request_repaint();
         });
+        engine.refresh_now();
 
         let mut expanded_groups = HashSet::new();
         expanded_groups.insert("cpu".into());
@@ -143,11 +178,7 @@ impl MomoApp {
         visuals.widgets.noninteractive.bg_fill = Color32::from_rgba_unmultiplied(30, 35, 44, 220);
         cc.egui_ctx.set_visuals(visuals);
 
-        let initial_visible = !start_minimized && !taskbar_mode;
-        if !initial_visible {
-            cc.egui_ctx
-                .send_viewport_cmd(ViewportCommand::Visible(false));
-        }
+        let start_hidden = start_minimized || taskbar_mode;
 
         Self {
             engine,
@@ -155,10 +186,14 @@ impl MomoApp {
             profiles,
             tray,
             taskbar,
+            eframe_hwnd,
             taskbar_mode,
+            hide_after_init: start_hidden,
+            frames_rendered: 0,
+            needs_onscreen_pos: start_hidden,
             view: ViewMode::Compact,
             settings_tab: SettingsTab::General,
-            visible: initial_visible,
+            visible: !start_hidden,
             always_on_top: true,
             expanded_groups,
             compact_items: Vec::new(),
@@ -181,15 +216,17 @@ impl MomoApp {
     fn set_view(&mut self, ctx: &egui::Context, next: ViewMode) {
         if self.taskbar_mode && next == ViewMode::Compact {
             // In taskbar mode, returning from popup/settings hides the flyout window
-            // because the live bar stays embedded inside the Windows taskbar.
+            // because the live bar stays embedded above the Windows taskbar.
             self.view = ViewMode::Compact;
             self.engine.set_popup_open(false);
             self.visible = false;
+            self.hide_after_init = false;
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             self.last_resize = None;
             return;
         }
 
+        self.hide_after_init = false;
         self.view = next;
         self.engine
             .set_popup_open(matches!(next, ViewMode::Popup));
@@ -203,7 +240,13 @@ impl MomoApp {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(w, h)));
             if let Some((x, y)) = self.taskbar.popup_anchor_logical(w, h) {
                 ctx.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(x, y)));
+            } else if self.needs_onscreen_pos {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(120.0, 120.0)));
             }
+            self.needs_onscreen_pos = false;
+        } else if self.needs_onscreen_pos {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(120.0, 120.0)));
+            self.needs_onscreen_pos = false;
         }
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -344,7 +387,14 @@ impl MomoApp {
                         self.apply_and_save_config();
                         self.set_view(ctx, ViewMode::Compact);
                     } else {
+                        self.hide_after_init = false;
                         self.visible = !self.visible;
+                        if self.visible && self.needs_onscreen_pos {
+                            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(
+                                120.0, 120.0,
+                            )));
+                            self.needs_onscreen_pos = false;
+                        }
                         ctx.send_viewport_cmd(ViewportCommand::Visible(self.visible));
                         if self.visible {
                             ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -367,6 +417,9 @@ impl MomoApp {
                 }
                 TrayCommand::ActivateProfile(id) => {
                     self.activate_profile(&id);
+                    if self.taskbar_mode && self.view == ViewMode::Compact && !self.visible {
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                    }
                 }
                 TrayCommand::OpenSystemMonitor => {
                     launch_system_monitor();
@@ -996,8 +1049,20 @@ impl eframe::App for MomoApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let _ = self.eframe_hwnd.load(Ordering::Relaxed);
         self.process_tray(ctx);
         self.pull_snapshots();
+
+        if self.hide_after_init {
+            self.frames_rendered = self.frames_rendered.saturating_add(1);
+            if self.frames_rendered >= 2 {
+                self.hide_after_init = false;
+                self.visible = false;
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            } else {
+                ctx.request_repaint();
+            }
+        }
 
         let frame = egui::Frame::NONE
             .fill(Color32::from_rgba_unmultiplied(18, 22, 28, 232))

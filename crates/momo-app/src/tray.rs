@@ -1,5 +1,7 @@
 use eframe::egui;
+use std::sync::atomic::AtomicIsize;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub enum TrayCommand {
@@ -117,7 +119,11 @@ impl ksni::Tray for LinuxTray {
 }
 
 #[cfg(target_os = "linux")]
-pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHandle {
+pub fn spawn_tray(
+    ctx: egui::Context,
+    profiles: Vec<(String, String)>,
+    _eframe_hwnd: Arc<AtomicIsize>,
+) -> TrayHandle {
     let (tx, rx) = mpsc::channel();
     let tray = LinuxTray {
         tx: tx.clone(),
@@ -159,8 +165,14 @@ fn make_default_icon() -> Option<tray_icon::Icon> {
 }
 
 #[cfg(windows)]
-pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHandle {
+pub fn spawn_tray(
+    ctx: egui::Context,
+    profiles: Vec<(String, String)>,
+    eframe_hwnd: Arc<AtomicIsize>,
+) -> TrayHandle {
+    use crate::win_taskbar::{close_eframe_window, wake_eframe_window};
     use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
     use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
     use tray_icon::{MouseButton, TrayIconBuilder, TrayIconEvent};
 
@@ -204,7 +216,18 @@ pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHa
 
     let tx_menu = tx.clone();
     let ctx_menu = ctx.clone();
+    let hwnd_menu = Arc::clone(&eframe_hwnd);
     MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+        if ev.id == id_sysmon {
+            momo_core::launch_system_monitor();
+            return;
+        }
+        if ev.id == id_quit {
+            let _ = tx_menu.send(TrayCommand::Quit);
+            close_eframe_window(hwnd_menu.load(Ordering::Relaxed), &ctx_menu);
+            return;
+        }
+
         let cmd = if ev.id == id_win {
             Some(TrayCommand::ToggleWindow)
         } else if ev.id == id_popup {
@@ -213,10 +236,6 @@ pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHa
             Some(TrayCommand::ToggleTaskbarMode)
         } else if ev.id == id_settings {
             Some(TrayCommand::OpenSettings)
-        } else if ev.id == id_sysmon {
-            Some(TrayCommand::OpenSystemMonitor)
-        } else if ev.id == id_quit {
-            Some(TrayCommand::Quit)
         } else {
             profile_ids
                 .get(&ev.id)
@@ -224,12 +243,13 @@ pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHa
         };
         if let Some(c) = cmd {
             let _ = tx_menu.send(c);
-            ctx_menu.request_repaint();
+            wake_eframe_window(hwnd_menu.load(Ordering::Relaxed), &ctx_menu);
         }
     }));
 
     let tx_click = tx.clone();
     let ctx_click = ctx;
+    let hwnd_click = eframe_hwnd;
     TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
         if let TrayIconEvent::Click {
             button: MouseButton::Left,
@@ -237,7 +257,7 @@ pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHa
         } = ev
         {
             let _ = tx_click.send(TrayCommand::TogglePopup);
-            ctx_click.request_repaint();
+            wake_eframe_window(hwnd_click.load(Ordering::Relaxed), &ctx_click);
         }
     }));
 
@@ -257,7 +277,11 @@ pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHa
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-pub fn spawn_tray(_ctx: egui::Context, _profiles: Vec<(String, String)>) -> TrayHandle {
+pub fn spawn_tray(
+    _ctx: egui::Context,
+    _profiles: Vec<(String, String)>,
+    _eframe_hwnd: Arc<AtomicIsize>,
+) -> TrayHandle {
     let (tx, rx) = mpsc::channel();
     TrayHandle { rx, tx }
 }
