@@ -1,13 +1,13 @@
 use eframe::egui;
-use std::sync::mpsc::{self, Receiver};
-#[cfg(target_os = "linux")]
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 #[derive(Debug, Clone)]
 pub enum TrayCommand {
     ToggleWindow,
     TogglePopup,
     OpenSettings,
+    #[allow(dead_code)]
+    ToggleTaskbarMode,
     ActivateProfile(String),
     OpenSystemMonitor,
     Quit,
@@ -15,6 +15,7 @@ pub enum TrayCommand {
 
 pub struct TrayHandle {
     pub rx: Receiver<TrayCommand>,
+    pub tx: Sender<TrayCommand>,
     #[cfg(target_os = "linux")]
     _linux_handle: Option<ksni::Handle<LinuxTray>>,
     #[cfg(windows)]
@@ -118,12 +119,17 @@ impl ksni::Tray for LinuxTray {
 #[cfg(target_os = "linux")]
 pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHandle {
     let (tx, rx) = mpsc::channel();
-    let tray = LinuxTray { tx, ctx, profiles };
+    let tray = LinuxTray {
+        tx: tx.clone(),
+        ctx,
+        profiles,
+    };
     let service = ksni::TrayService::new(tray);
     let handle = service.handle();
     service.spawn();
     TrayHandle {
         rx,
+        tx,
         _linux_handle: Some(handle),
     }
 }
@@ -163,6 +169,7 @@ pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHa
 
     let item_toggle_win = MenuItem::new("Show / Hide Bar", true, None);
     let item_toggle_popup = MenuItem::new("Toggle Popup", true, None);
+    let item_taskbar_mode = MenuItem::new("Toggle Taskbar / Floating Mode", true, None);
     let item_settings = MenuItem::new("Settings", true, None);
     let item_sysmon = MenuItem::new("Open Task Manager", true, None);
     let item_quit = MenuItem::new("Quit", true, None);
@@ -170,6 +177,7 @@ pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHa
     let mut profile_ids: HashMap<MenuId, String> = HashMap::new();
     let _ = menu.append(&item_toggle_win);
     let _ = menu.append(&item_toggle_popup);
+    let _ = menu.append(&item_taskbar_mode);
     let _ = menu.append(&item_settings);
     let _ = menu.append(&PredefinedMenuItem::separator());
 
@@ -189,6 +197,7 @@ pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHa
 
     let id_win = item_toggle_win.id().clone();
     let id_popup = item_toggle_popup.id().clone();
+    let id_taskbar = item_taskbar_mode.id().clone();
     let id_settings = item_settings.id().clone();
     let id_sysmon = item_sysmon.id().clone();
     let id_quit = item_quit.id().clone();
@@ -200,6 +209,8 @@ pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHa
             Some(TrayCommand::ToggleWindow)
         } else if ev.id == id_popup {
             Some(TrayCommand::TogglePopup)
+        } else if ev.id == id_taskbar {
+            Some(TrayCommand::ToggleTaskbarMode)
         } else if ev.id == id_settings {
             Some(TrayCommand::OpenSettings)
         } else if ev.id == id_sysmon {
@@ -217,7 +228,7 @@ pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHa
         }
     }));
 
-    let tx_click = tx;
+    let tx_click = tx.clone();
     let ctx_click = ctx;
     TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
         if let TrayIconEvent::Click {
@@ -240,12 +251,13 @@ pub fn spawn_tray(ctx: egui::Context, profiles: Vec<(String, String)>) -> TrayHa
 
     TrayHandle {
         rx,
+        tx,
         _win_tray: tray,
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn spawn_tray(_ctx: egui::Context, _profiles: Vec<(String, String)>) -> TrayHandle {
-    let (_tx, rx) = mpsc::channel();
-    TrayHandle { rx }
+    let (tx, rx) = mpsc::channel();
+    TrayHandle { rx, tx }
 }

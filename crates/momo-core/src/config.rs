@@ -132,6 +132,10 @@ impl Default for Thresholds {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineConfig {
@@ -148,6 +152,8 @@ pub struct EngineConfig {
     pub critical_color: String,
     pub thresholds: Thresholds,
     pub allow_wake_suspended_gpu: bool,
+    #[serde(default = "default_true")]
+    pub windows_taskbar_embed: bool,
 }
 
 impl Default for EngineConfig {
@@ -279,6 +285,7 @@ impl Default for EngineConfig {
             critical_color: "#da4453".into(),
             thresholds: Thresholds::default(),
             allow_wake_suspended_gpu: false,
+            windows_taskbar_embed: true,
         }
     }
 }

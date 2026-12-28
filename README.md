@@ -10,7 +10,7 @@ Momo keeps KVitals' lightweight aesthetic, customizable metrics, accordion popup
 |---|---|
 | **KDE Plasma 6** | Native panel widget (`plasmoid/` + `qml-plugin/`) |
 | **Any Linux DE / WM** (GNOME, XFCE, Hyprland, Sway, i3, Cinnamon, COSMIC) | Standalone floating bar & tray app (`momo-app`) **or** bar integrations (`momo waybar`, `momo bar`, `momo stream`) |
-| **Windows 10 / 11** | Standalone floating bar & system tray app (`momo-app.exe`) + CLI (`momo.exe`) |
+| **Windows 10 / 11** | Native **Taskbar Embedded** strip (next to system tray) + Floating bar toggle + system tray icon (`momo-app.exe`) + CLI (`momo.exe`) |
 
 ## Project Structure
 
@@ -49,12 +49,14 @@ Then run `momo-app`, or check `integrations/` for **Waybar**, **Polybar**, and *
 
 ### Windows 10 / 11
 
-On Windows with Rust installed (or download prebuilt binaries from GitHub Actions artifacts):
+On Windows with Rust installed (or download prebuilt binaries from GitHub Releases / Actions artifacts):
 
 ```powershell
 cargo build --release --workspace
 .\target\release\momo-app.exe
 ```
+
+On Windows, `momo-app.exe` **embeds directly into the taskbar** next to the system tray icons by default (auto-matching dark/light taskbar theme, left-click to open the flyout popup, right-click for Settings). Use the tray menu (**Toggle Taskbar / Floating Mode**), Settings → **General**, or `--floating` to switch to a floating pill bar.
 
 ## CLI Usage
 

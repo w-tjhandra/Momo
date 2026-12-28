@@ -1,11 +1,15 @@
 use crate::tray::{spawn_tray, TrayCommand, TrayHandle};
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2, ViewportCommand};
+use crate::win_taskbar::{spawn_taskbar, TaskbarHandle};
+use eframe::egui::{
+    self, Color32, CornerRadius, Margin, Pos2, RichText, Stroke, Vec2, ViewportCommand,
+};
 use momo_core::profiles::{self, ProfileEntry, ProfilesStore};
 use momo_core::{
     launch_system_monitor, load_config, save_config, CompactItem, EngineConfig, MemoryUnit,
     MomoEngine, PopupGroup, Visibility,
 };
 use std::collections::HashSet;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
@@ -67,10 +71,12 @@ fn vis_label(v: Visibility) -> &'static str {
 }
 
 pub struct MomoApp {
-    engine: MomoEngine,
+    engine: Arc<MomoEngine>,
     config: EngineConfig,
     profiles: ProfilesStore,
     tray: TrayHandle,
+    taskbar: TaskbarHandle,
+    taskbar_mode: bool,
     view: ViewMode,
     settings_tab: SettingsTab,
     visible: bool,
@@ -84,7 +90,11 @@ pub struct MomoApp {
 }
 
 impl MomoApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, start_minimized: bool) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        start_minimized: bool,
+        force_floating: bool,
+    ) -> Self {
         let mut config = load_config();
         // Ensure all known groups exist in order for the settings UI.
         for (gid, _, _) in GROUP_META {
@@ -100,15 +110,26 @@ impl MomoApp {
             .collect();
 
         let tray = spawn_tray(cc.egui_ctx.clone(), tray_profiles);
+        let taskbar_mode = cfg!(windows) && !force_floating && config.windows_taskbar_embed;
+        let taskbar = spawn_taskbar(cc.egui_ctx.clone(), tray.tx.clone(), taskbar_mode);
 
-        let mut engine = MomoEngine::new();
-        engine.configure(config.clone());
+        let mut engine_raw = MomoEngine::new();
+        engine_raw.configure(config.clone());
+        engine_raw.set_popup_open(false);
+        engine_raw.start();
+        let engine = Arc::new(engine_raw);
+
         let ctx_cb = cc.egui_ctx.clone();
+        let engine_weak = Arc::downgrade(&engine);
+        let taskbar_cb = taskbar.clone();
         engine.set_callback(move || {
+            if let Some(eng) = engine_weak.upgrade() {
+                if let Ok(items) = serde_json::from_str::<Vec<CompactItem>>(&eng.compact_json()) {
+                    taskbar_cb.update_items(items);
+                }
+            }
             ctx_cb.request_repaint();
         });
-        engine.set_popup_open(false);
-        engine.start();
 
         let mut expanded_groups = HashSet::new();
         expanded_groups.insert("cpu".into());
@@ -122,7 +143,8 @@ impl MomoApp {
         visuals.widgets.noninteractive.bg_fill = Color32::from_rgba_unmultiplied(30, 35, 44, 220);
         cc.egui_ctx.set_visuals(visuals);
 
-        if start_minimized {
+        let initial_visible = !start_minimized && !taskbar_mode;
+        if !initial_visible {
             cc.egui_ctx
                 .send_viewport_cmd(ViewportCommand::Visible(false));
         }
@@ -132,9 +154,11 @@ impl MomoApp {
             config,
             profiles,
             tray,
+            taskbar,
+            taskbar_mode,
             view: ViewMode::Compact,
             settings_tab: SettingsTab::General,
-            visible: !start_minimized,
+            visible: initial_visible,
             always_on_top: true,
             expanded_groups,
             compact_items: Vec::new(),
@@ -155,13 +179,54 @@ impl MomoApp {
     }
 
     fn set_view(&mut self, ctx: &egui::Context, next: ViewMode) {
+        if self.taskbar_mode && next == ViewMode::Compact {
+            // In taskbar mode, returning from popup/settings hides the flyout window
+            // because the live bar stays embedded inside the Windows taskbar.
+            self.view = ViewMode::Compact;
+            self.engine.set_popup_open(false);
+            self.visible = false;
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.last_resize = None;
+            return;
+        }
+
         self.view = next;
         self.engine
             .set_popup_open(matches!(next, ViewMode::Popup));
         self.visible = true;
+        if self.taskbar_mode {
+            let (w, h) = match next {
+                ViewMode::Popup => (360.0, 480.0),
+                ViewMode::Settings => (500.0, 520.0),
+                ViewMode::Compact => (460.0, 38.0),
+            };
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(w, h)));
+            if let Some((x, y)) = self.taskbar.popup_anchor_logical(w, h) {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(x, y)));
+            }
+        }
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
         self.last_resize = None;
+    }
+
+    fn set_taskbar_mode(&mut self, ctx: &egui::Context, enabled: bool) {
+        if !cfg!(windows) {
+            return;
+        }
+        self.config.windows_taskbar_embed = enabled;
+        self.taskbar_mode = enabled;
+        self.taskbar.set_enabled(enabled);
+        if enabled {
+            self.taskbar.update_items(self.compact_items.clone());
+            if self.view == ViewMode::Compact {
+                self.visible = false;
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            }
+        } else {
+            self.set_view(ctx, ViewMode::Compact);
+        }
+        self.apply_and_save_config();
     }
 
     fn toggle_metric_pin(&mut self, metric_id: &str) {
@@ -272,10 +337,18 @@ impl MomoApp {
         while let Ok(cmd) = self.tray.rx.try_recv() {
             match cmd {
                 TrayCommand::ToggleWindow => {
-                    self.visible = !self.visible;
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(self.visible));
-                    if self.visible {
-                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    if self.taskbar_mode {
+                        self.taskbar_mode = false;
+                        self.config.windows_taskbar_embed = false;
+                        self.taskbar.set_enabled(false);
+                        self.apply_and_save_config();
+                        self.set_view(ctx, ViewMode::Compact);
+                    } else {
+                        self.visible = !self.visible;
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(self.visible));
+                        if self.visible {
+                            ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        }
                     }
                 }
                 TrayCommand::TogglePopup => {
@@ -288,6 +361,10 @@ impl MomoApp {
                 TrayCommand::OpenSettings => {
                     self.set_view(ctx, ViewMode::Settings);
                 }
+                TrayCommand::ToggleTaskbarMode => {
+                    let next = !self.taskbar_mode;
+                    self.set_taskbar_mode(ctx, next);
+                }
                 TrayCommand::ActivateProfile(id) => {
                     self.activate_profile(&id);
                 }
@@ -295,6 +372,7 @@ impl MomoApp {
                     launch_system_monitor();
                 }
                 TrayCommand::Quit => {
+                    self.taskbar.shutdown();
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             }
@@ -429,6 +507,7 @@ impl MomoApp {
                 .on_hover_text("Quit Momo")
                 .clicked()
             {
+                self.taskbar.shutdown();
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
 
@@ -456,7 +535,8 @@ impl MomoApp {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("▴ Bar").clicked() {
+                    let back_label = if self.taskbar_mode { "Hide" } else { "▴ Bar" };
+                    if ui.small_button(back_label).clicked() {
                         self.set_view(ctx, ViewMode::Compact);
                     }
                     if ui
@@ -703,6 +783,17 @@ impl MomoApp {
                         )
                         .changed();
 
+                    #[cfg(windows)]
+                    {
+                        let mut embed = self.config.windows_taskbar_embed;
+                        if ui
+                            .checkbox(&mut embed, "Embed in Windows Taskbar (next to tray icons)")
+                            .changed()
+                        {
+                            self.set_taskbar_mode(ctx, embed);
+                        }
+                    }
+
                     if ui
                         .checkbox(&mut self.always_on_top, "Always on top")
                         .changed()
@@ -890,6 +981,12 @@ impl MomoApp {
         if let Some(msg) = &self.status_msg {
             ui.label(RichText::new(msg).size(11.0).color(Color32::LIGHT_GREEN));
         }
+    }
+}
+
+impl Drop for MomoApp {
+    fn drop(&mut self) {
+        self.taskbar.shutdown();
     }
 }
 

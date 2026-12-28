@@ -2,6 +2,7 @@
 
 mod app;
 mod tray;
+mod win_taskbar;
 
 use app::MomoApp;
 use eframe::egui;
@@ -13,6 +14,7 @@ fn main() -> eframe::Result {
         println!("Momo App — Cross-platform standalone system monitor");
         println!("\nUsage: momo-app [options]");
         println!("  --minimized     Start hidden in the system tray");
+        println!("  --floating      Use floating pill bar instead of Windows taskbar embed");
         println!("  --decorated     Show standard window title bar & borders");
         println!("  -h, --help      Show this help message");
         println!("\nConfig file: {}", momo_core::config_path().display());
@@ -20,7 +22,12 @@ fn main() -> eframe::Result {
     }
 
     let start_minimized = args.iter().any(|a| a == "--minimized");
+    let force_floating = args.iter().any(|a| a == "--floating");
     let decorated = args.iter().any(|a| a == "--decorated");
+
+    let config = momo_core::load_config();
+    let taskbar_mode = cfg!(windows) && !force_floating && !decorated && config.windows_taskbar_embed;
+    let start_visible = !start_minimized && !taskbar_mode;
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("Momo")
@@ -29,6 +36,8 @@ fn main() -> eframe::Result {
         .with_decorations(decorated)
         .with_transparent(true)
         .with_always_on_top()
+        .with_visible(start_visible)
+        .with_taskbar(false)
         .with_resizable(true);
 
     let options = eframe::NativeOptions {
@@ -39,6 +48,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Momo",
         options,
-        Box::new(move |cc| Ok(Box::new(MomoApp::new(cc, start_minimized)))),
+        Box::new(move |cc| Ok(Box::new(MomoApp::new(cc, start_minimized, force_floating)))),
     )
 }
