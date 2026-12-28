@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TempSensorSource {
@@ -65,10 +68,12 @@ pub struct HardwareTopology {
     pub cpu_core_count: usize,
 }
 
+#[cfg(target_os = "linux")]
 fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
+#[cfg(target_os = "linux")]
 fn sorted_dir_entries(dir: &Path) -> Vec<PathBuf> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .ok()
@@ -80,6 +85,7 @@ fn sorted_dir_entries(dir: &Path) -> Vec<PathBuf> {
     entries
 }
 
+#[cfg(target_os = "linux")]
 pub fn discover_hardware() -> HardwareTopology {
     let mut topo = HardwareTopology::default();
 
@@ -126,6 +132,7 @@ pub fn discover_hardware() -> HardwareTopology {
     topo
 }
 
+#[cfg(target_os = "linux")]
 fn discover_hwmon(topo: &mut HardwareTopology) {
     let hwmon_root = Path::new("/sys/class/hwmon");
     let mut cpu_temp_priority: u8 = 0;
@@ -277,6 +284,7 @@ fn discover_hwmon(topo: &mut HardwareTopology) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn discover_gpus(topo: &mut HardwareTopology) {
     let drm_root = Path::new("/sys/class/drm");
     let mut gpu_idx = 0usize;
@@ -341,6 +349,7 @@ fn discover_gpus(topo: &mut HardwareTopology) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn discover_power_supply(topo: &mut HardwareTopology) {
     for entry in sorted_dir_entries(Path::new("/sys/class/power_supply")) {
         let Some(name) = entry.file_name().and_then(|n| n.to_str()).map(String::from) else {
@@ -355,6 +364,7 @@ fn discover_power_supply(topo: &mut HardwareTopology) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn discover_disks(topo: &mut HardwareTopology) {
     for entry in sorted_dir_entries(Path::new("/sys/block")) {
         let Some(name) = entry.file_name().and_then(|n| n.to_str()).map(String::from) else {
@@ -371,4 +381,70 @@ fn discover_disks(topo: &mut HardwareTopology) {
         }
         topo.disk_names.push(name);
     }
+}
+
+#[cfg(target_os = "windows")]
+pub fn discover_hardware() -> HardwareTopology {
+    use crate::sensors::nvml::NvmlClient;
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+
+    let mut topo = HardwareTopology::default();
+
+    unsafe {
+        let mut sys_info: SYSTEM_INFO = std::mem::zeroed();
+        GetSystemInfo(&mut sys_info);
+        topo.cpu_core_count = sys_info.dwNumberOfProcessors as usize;
+
+        let mut sps: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        if GetSystemPowerStatus(&mut sps) != 0
+            && (sps.BatteryFlag & 128) == 0
+            && sps.BatteryFlag != 255
+        {
+            topo.batteries.push(BatteryDeviceInfo {
+                name: "BAT0".into(),
+                path: PathBuf::new(),
+            });
+        }
+    }
+
+    if let Some(mut nvml) = NvmlClient::try_load() {
+        let count = nvml.device_count();
+        for i in 0..count {
+            let label = nvml
+                .device_name(i)
+                .unwrap_or_else(|| if count == 1 { "GPU".into() } else { format!("GPU {}", i + 1) });
+            topo.gpus.push(GpuDeviceInfo {
+                id: format!("gpu{}", i),
+                card_name: i.to_string(),
+                vendor: GpuVendor::Nvidia,
+                default_label: label,
+                pci_slot: None,
+                device_dir: PathBuf::new(),
+                hwmon_dir: None,
+            });
+        }
+    }
+
+    if topo.gpus.is_empty() {
+        topo.gpus.push(GpuDeviceInfo {
+            id: "gpu0".into(),
+            card_name: "0".into(),
+            vendor: GpuVendor::Unknown,
+            default_label: "GPU".into(),
+            pci_slot: None,
+            device_dir: PathBuf::new(),
+            hwmon_dir: None,
+        });
+    }
+
+    // Sentinel so disk I/O polling activates on Windows when enabled.
+    topo.disk_names.push("_Total".into());
+
+    topo
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn discover_hardware() -> HardwareTopology {
+    HardwareTopology::default()
 }

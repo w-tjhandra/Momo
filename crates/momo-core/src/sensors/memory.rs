@@ -1,6 +1,8 @@
 use crate::discovery::HardwareTopology;
+#[cfg(target_os = "linux")]
 use crate::sensors::read_millideg_c;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use std::fs;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -16,6 +18,7 @@ pub struct MemoryReading {
     pub swap_pct: f64,
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_memory(topo: &HardwareTopology, want_ram_temp: bool) -> MemoryReading {
     let mut out = if let Ok(content) = fs::read_to_string("/proc/meminfo") {
         parse_meminfo(&content)
@@ -31,6 +34,53 @@ pub fn read_memory(topo: &HardwareTopology, want_ram_temp: bool) -> MemoryReadin
     }
 
     out
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_memory(_topo: &HardwareTopology, _want_ram_temp: bool) -> MemoryReading {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    unsafe {
+        let mut ms: MEMORYSTATUSEX = std::mem::zeroed();
+        ms.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut ms) == 0 {
+            return MemoryReading::default();
+        }
+        let ram_total = ms.ullTotalPhys;
+        let ram_free = ms.ullAvailPhys;
+        let ram_used = ram_total.saturating_sub(ram_free);
+        let ram_pct = if ram_total > 0 {
+            (ram_used as f64 / ram_total as f64) * 100.0
+        } else {
+            0.0
+        };
+
+        let swap_total = ms.ullTotalPageFile.saturating_sub(ram_total);
+        let swap_free = ms.ullAvailPageFile.saturating_sub(ram_free).min(swap_total);
+        let swap_used = swap_total.saturating_sub(swap_free);
+        let swap_pct = if swap_total > 0 {
+            (swap_used as f64 / swap_total as f64) * 100.0
+        } else {
+            0.0
+        };
+
+        MemoryReading {
+            ram_total_bytes: ram_total,
+            ram_used_bytes: ram_used,
+            ram_free_bytes: ram_free,
+            ram_pct,
+            ram_temp_c: None,
+            swap_total_bytes: swap_total,
+            swap_used_bytes: swap_used,
+            swap_free_bytes: swap_free,
+            swap_pct,
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn read_memory(_topo: &HardwareTopology, _want_ram_temp: bool) -> MemoryReading {
+    MemoryReading::default()
 }
 
 pub fn parse_meminfo(content: &str) -> MemoryReading {

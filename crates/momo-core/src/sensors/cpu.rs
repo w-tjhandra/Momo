@@ -1,7 +1,10 @@
 use crate::discovery::HardwareTopology;
+#[cfg(target_os = "linux")]
 use crate::sensors::read_millideg_c;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -22,6 +25,12 @@ impl CpuTimes {
     }
 }
 
+/// Helper for Windows `GetSystemTimes`: `kernel` already includes `idle`.
+#[allow(dead_code)]
+pub fn win_cpu_times_from_parts(idle: u64, kernel: u64, user: u64) -> (u64, u64) {
+    (kernel.saturating_add(user), idle)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CpuReading {
     pub usage_pct: f64,
@@ -36,10 +45,12 @@ pub struct CpuReading {
 #[derive(Default)]
 pub struct CpuSensor {
     prev_total: Option<CpuTimes>,
+    #[cfg(target_os = "linux")]
     prev_cores: Vec<CpuTimes>,
 }
 
 impl CpuSensor {
+    #[cfg(target_os = "linux")]
     pub fn read(
         &mut self,
         topo: &HardwareTopology,
@@ -94,6 +105,106 @@ impl CpuSensor {
 
         out
     }
+
+    #[cfg(target_os = "windows")]
+    pub fn read(
+        &mut self,
+        topo: &HardwareTopology,
+        want_freq: bool,
+        _want_temp: bool,
+        _want_load: bool,
+        _want_cores: bool,
+    ) -> CpuReading {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::GetSystemTimes;
+
+        let filetime_to_u64 = |ft: FILETIME| -> u64 {
+            ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+        };
+
+        let mut out = CpuReading::default();
+
+        unsafe {
+            let mut idle_ft: FILETIME = std::mem::zeroed();
+            let mut kernel_ft: FILETIME = std::mem::zeroed();
+            let mut user_ft: FILETIME = std::mem::zeroed();
+            if GetSystemTimes(&mut idle_ft, &mut kernel_ft, &mut user_ft) != 0 {
+                let (total, idle) = win_cpu_times_from_parts(
+                    filetime_to_u64(idle_ft),
+                    filetime_to_u64(kernel_ft),
+                    filetime_to_u64(user_ft),
+                );
+                let cur = CpuTimes { total, idle };
+                if let Some(prev) = self.prev_total {
+                    out.usage_pct = cur.usage_since(prev);
+                }
+                self.prev_total = Some(cur);
+            }
+        }
+
+        if want_freq {
+            out.freq_ghz = read_win_avg_freq_ghz(topo.cpu_core_count);
+        }
+
+        out
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    pub fn read(
+        &mut self,
+        _topo: &HardwareTopology,
+        _want_freq: bool,
+        _want_temp: bool,
+        _want_load: bool,
+        _want_cores: bool,
+    ) -> CpuReading {
+        CpuReading::default()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_win_avg_freq_ghz(core_count: usize) -> f64 {
+    use windows_sys::Win32::System::Power::{CallNtPowerInformation, ProcessorInformation};
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct ProcessorPowerInfo {
+        number: u32,
+        max_mhz: u32,
+        current_mhz: u32,
+        mhz_limit: u32,
+        max_idle_state: u32,
+        current_idle_state: u32,
+    }
+
+    let n = core_count.max(1);
+    let mut infos = vec![ProcessorPowerInfo::default(); n];
+    let byte_len = (infos.len() * std::mem::size_of::<ProcessorPowerInfo>()) as u32;
+    let status = unsafe {
+        CallNtPowerInformation(
+            ProcessorInformation,
+            std::ptr::null(),
+            0,
+            infos.as_mut_ptr() as *mut _,
+            byte_len,
+        )
+    };
+    if status != 0 {
+        return 0.0;
+    }
+    let mut sum = 0.0f64;
+    let mut count = 0u32;
+    for info in &infos {
+        if info.current_mhz > 0 {
+            sum += info.current_mhz as f64;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        0.0
+    } else {
+        (sum / count as f64) / 1000.0
+    }
 }
 
 fn parse_times_line(line: &str) -> Option<CpuTimes> {
@@ -109,6 +220,7 @@ fn parse_times_line(line: &str) -> Option<CpuTimes> {
     Some(CpuTimes { total, idle })
 }
 
+#[allow(dead_code)]
 fn parse_proc_stat(content: &str, include_cores: bool) -> (Option<CpuTimes>, Vec<CpuTimes>) {
     let mut total = None;
     let mut cores = Vec::new();
@@ -131,6 +243,7 @@ fn parse_proc_stat(content: &str, include_cores: bool) -> (Option<CpuTimes>, Vec
     (total, cores)
 }
 
+#[allow(dead_code)]
 fn parse_loadavg(content: &str) -> (f64, f64, f64) {
     let mut it = content.split_whitespace();
     let l1 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
@@ -139,6 +252,7 @@ fn parse_loadavg(content: &str) -> (f64, f64, f64) {
     (l1, l5, l15)
 }
 
+#[cfg(target_os = "linux")]
 fn read_avg_freq_ghz(core_count: usize) -> f64 {
     let max_cores = if core_count == 0 { 64 } else { core_count };
     let mut sum_khz = 0.0f64;
@@ -177,6 +291,24 @@ mod tests {
         assert_eq!(c1.len(), 2);
         assert!((c2[0].usage_since(c1[0]) - 100.0).abs() < 0.01);
         assert!((c2[1].usage_since(c1[1]) - 20.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_win_cpu_delta_kernel_includes_idle() {
+        // Prev: idle=100, kernel=200 (100 busy + 100 idle), user=0 -> total=200, idle=100
+        let (t1, i1) = win_cpu_times_from_parts(100, 200, 0);
+        // Cur:  idle=150, kernel=300 (+100 kernel, +50 idle), user=50 (+50 user) -> total=350, idle=150
+        let (t2, i2) = win_cpu_times_from_parts(150, 300, 50);
+        // dt = 150, di = 50, busy = 100 -> 66.667%
+        let pct = CpuTimes {
+            total: t2,
+            idle: i2,
+        }
+        .usage_since(CpuTimes {
+            total: t1,
+            idle: i1,
+        });
+        assert!((pct - 66.667).abs() < 0.05);
     }
 
     #[test]

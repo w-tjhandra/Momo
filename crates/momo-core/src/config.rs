@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -375,6 +377,81 @@ impl EngineConfig {
     }
 }
 
+/// Returns the platform-appropriate configuration directory for Momo.
+/// - Windows: `%APPDATA%\Momo`
+/// - Linux/Unix: `$XDG_CONFIG_HOME/momo` or `~/.config/momo`
+pub fn config_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            if !appdata.is_empty() {
+                return PathBuf::from(appdata).join("Momo");
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.is_empty() {
+                return PathBuf::from(profile)
+                    .join("AppData")
+                    .join("Roaming")
+                    .join("Momo");
+            }
+        }
+        return PathBuf::from(".");
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("momo");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() {
+                return PathBuf::from(home).join(".config").join("momo");
+            }
+        }
+        PathBuf::from("/tmp/momo")
+    }
+}
+
+pub fn config_path() -> PathBuf {
+    config_dir().join("config.json")
+}
+
+pub fn load_config_from(path: &std::path::Path) -> EngineConfig {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<EngineConfig>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn load_config() -> EngineConfig {
+    load_config_from(&config_path())
+}
+
+pub fn save_config_to(path: &std::path::Path, cfg: &EngineConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create config dir failed: {}", e))?;
+    }
+    let json = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("serialize config failed: {}", e))?;
+
+    let tmp_path = path.with_extension("json.tmp");
+    if fs::write(&tmp_path, &json).is_ok() {
+        if fs::rename(&tmp_path, path).is_ok() {
+            return Ok(());
+        }
+        let _ = fs::remove_file(&tmp_path);
+    }
+
+    fs::write(path, json).map_err(|e| format!("write config failed: {}", e))
+}
+
+pub fn save_config(cfg: &EngineConfig) -> Result<(), String> {
+    save_config_to(&config_path(), cfg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,5 +484,25 @@ mod tests {
         assert_eq!(cfg.threshold_color_low(10.0, 25.0, 15.0), "#da4453");
         assert_eq!(cfg.threshold_color_low(20.0, 25.0, 15.0), "#e5a50a");
         assert_eq!(cfg.threshold_color_low(60.0, 25.0, 15.0), "");
+    }
+
+    #[test]
+    fn test_config_save_load_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("momo_cfg_test_{}", std::process::id()));
+        let path = dir.join("config.json");
+        let mut cfg = EngineConfig::default();
+        cfg.update_interval_ms = 1234;
+        cfg.enable_threshold_colors = true;
+        cfg.memory_unit = MemoryUnit::GB;
+        cfg.groups.get_mut("gpu").unwrap().enabled = false;
+
+        save_config_to(&path, &cfg).expect("save_config_to failed");
+        let loaded = load_config_from(&path);
+        assert_eq!(loaded.update_interval_ms, 1234);
+        assert!(loaded.enable_threshold_colors);
+        assert_eq!(loaded.memory_unit, MemoryUnit::GB);
+        assert!(!loaded.groups["gpu"].enabled);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

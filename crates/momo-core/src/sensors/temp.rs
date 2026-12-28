@@ -1,4 +1,5 @@
 use crate::discovery::HardwareTopology;
+#[cfg(target_os = "linux")]
 use crate::sensors::read_millideg_c;
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +18,21 @@ pub struct TempReading {
     pub coolants: Vec<NamedTemp>,
 }
 
+/// Converts Windows ACPI `High Precision Temperature` (tenths of Kelvin) to °C.
+#[allow(dead_code)]
+pub fn kelvin_tenths_to_c(raw: f64) -> Option<f64> {
+    if !raw.is_finite() || raw <= 0.0 {
+        return None;
+    }
+    let c = (raw / 10.0) - 273.15;
+    if (0.0..=150.0).contains(&c) {
+        Some(c)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub fn read_temps(
     topo: &HardwareTopology,
     primary_override: &str,
@@ -74,4 +90,61 @@ pub fn read_temps(
     }
 
     out
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_temps(
+    _topo: &HardwareTopology,
+    _primary_override: &str,
+    _cpu_temp_fallback: Option<f64>,
+) -> TempReading {
+    use crate::sensors::win_pdh::PdhQuery;
+
+    let mut out = TempReading::default();
+    let Some(mut query) = PdhQuery::new() else {
+        return out;
+    };
+    let Some(counter) =
+        query.add_english_counter(r"\Thermal Zone Information(_Total)\High Precision Temperature")
+    else {
+        return out;
+    };
+    if !query.collect_single() {
+        return out;
+    }
+    if let Some(raw) = query.read_double(counter) {
+        if let Some(c) = kelvin_tenths_to_c(raw) {
+            out.primary_c = Some(c);
+            out.primary_label = "ACPI".into();
+            out.sensors.push(NamedTemp {
+                id: "acpi:total".into(),
+                label: "ACPI Thermal Zone".into(),
+                temp_c: c,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn read_temps(
+    _topo: &HardwareTopology,
+    _primary_override: &str,
+    _cpu_temp_fallback: Option<f64>,
+) -> TempReading {
+    TempReading::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_kelvin_tenths_to_c() {
+        // 3231.5 tenths of K = 323.15 K = 50.0°C
+        let c = kelvin_tenths_to_c(3231.5).unwrap();
+        assert!((c - 50.0).abs() < 0.05);
+        assert!(kelvin_tenths_to_c(0.0).is_none());
+        assert!(kelvin_tenths_to_c(5000.0).is_none());
+    }
 }

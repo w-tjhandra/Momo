@@ -4,7 +4,10 @@ pub mod format;
 pub mod profiles;
 pub mod sensors;
 
-pub use config::{EngineConfig, GroupConfig, MemoryUnit, Thresholds, Visibility};
+pub use config::{
+    config_dir, config_path, load_config, save_config, EngineConfig, GroupConfig, MemoryUnit,
+    Thresholds, Visibility,
+};
 pub use discovery::{discover_hardware, HardwareTopology};
 pub use format::{
     format_snapshot, CompactItem, CompactSegment, FormattedSnapshot, PopupGroup, PopupMetricItem,
@@ -400,5 +403,56 @@ impl MomoEngine {
 impl Drop for MomoEngine {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Launches the native system monitor / task manager on the current OS & DE.
+pub fn launch_system_monitor() {
+    use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "windows")]
+    {
+        if Command::new("taskmgr.exe")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_err()
+        {
+            let _ = Command::new("cmd")
+                .args(["/C", "start", "", "taskmgr"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let candidates = [
+            "plasma-systemmonitor",
+            "gnome-system-monitor",
+            "xfce4-taskmanager",
+            "mate-system-monitor",
+            "lxqt-taskmanager",
+            "missioncenter",
+            "resources",
+        ];
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for bin in candidates {
+                for dir in std::env::split_paths(&path_var) {
+                    let full = dir.join(bin);
+                    if full.is_file() {
+                        let _ = Command::new(full)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn();
+                        return;
+                    }
+                }
+            }
+        }
     }
 }

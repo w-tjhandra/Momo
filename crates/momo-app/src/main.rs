@@ -1,0 +1,44 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod tray;
+
+use app::MomoApp;
+use eframe::egui;
+use std::env;
+
+fn main() -> eframe::Result {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("Momo App — Cross-platform standalone system monitor");
+        println!("\nUsage: momo-app [options]");
+        println!("  --minimized     Start hidden in the system tray");
+        println!("  --decorated     Show standard window title bar & borders");
+        println!("  -h, --help      Show this help message");
+        println!("\nConfig file: {}", momo_core::config_path().display());
+        return Ok(());
+    }
+
+    let start_minimized = args.iter().any(|a| a == "--minimized");
+    let decorated = args.iter().any(|a| a == "--decorated");
+
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("Momo")
+        .with_inner_size([460.0, 38.0])
+        .with_min_inner_size([220.0, 34.0])
+        .with_decorations(decorated)
+        .with_transparent(true)
+        .with_always_on_top()
+        .with_resizable(true);
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Momo",
+        options,
+        Box::new(move |cc| Ok(Box::new(MomoApp::new(cc, start_minimized)))),
+    )
+}

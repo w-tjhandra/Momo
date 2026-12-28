@@ -6,7 +6,7 @@ import org.kde.kcmutils as KCM
 KCM.SimpleKCM {
     id: page
 
-    property alias cfg_activeProfileId: activeProfileCombo.currentValue
+    property string cfg_activeProfileId: "default"
     property alias cfg_configuredShortcut: shortcutField.text
 
     Kirigami.FormLayout {
@@ -21,6 +21,8 @@ KCM.SimpleKCM {
                 { label: "Gaming", value: "gaming" },
                 { label: "Battery Saver", value: "battery" }
             ]
+            currentIndex: Math.max(0, indexOfValue(page.cfg_activeProfileId))
+            onActivated: page.cfg_activeProfileId = currentValue
         }
 
         TextField {

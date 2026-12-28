@@ -1,4 +1,5 @@
 use crate::discovery::HardwareTopology;
+#[cfg(target_os = "linux")]
 use crate::sensors::read_u64;
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,7 @@ pub struct FanReading {
     pub pct: Option<f64>,
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_fans(topo: &HardwareTopology) -> Vec<FanReading> {
     let mut out = Vec::with_capacity(topo.fans.len());
     for src in &topo.fans {
@@ -29,4 +31,9 @@ pub fn read_fans(topo: &HardwareTopology) -> Vec<FanReading> {
         });
     }
     out
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_fans(_topo: &HardwareTopology) -> Vec<FanReading> {
+    Vec::new()
 }

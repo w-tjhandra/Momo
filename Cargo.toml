@@ -4,6 +4,7 @@ members = [
     "crates/momo-core",
     "crates/momo-ffi",
     "crates/momo-cli",
+    "crates/momo-app",
 ]
 
 [workspace.package]

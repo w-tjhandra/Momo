@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Momo System Monitor
+GenericName=System Monitor
+Comment=Ultra-lightweight Rust live system vitals bar & popup
+Exec=momo-app
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;Utility;
+StartupNotify=false

@@ -87,16 +87,7 @@ impl Default for ProfilesStore {
 }
 
 pub fn profiles_path() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join("momo").join("profiles.json");
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    PathBuf::from(home)
-        .join(".config")
-        .join("momo")
-        .join("profiles.json")
+    crate::config::config_dir().join("profiles.json")
 }
 
 pub fn load_profiles() -> ProfilesStore {

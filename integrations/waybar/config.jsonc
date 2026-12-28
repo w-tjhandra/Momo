@@ -1,0 +1,9 @@
+{
+  "custom/momo": {
+    "exec": "momo waybar 2000",
+    "return-type": "json",
+    "tooltip": true,
+    "restart-interval": 5,
+    "on-click": "momo-app"
+  }
+}

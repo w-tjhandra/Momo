@@ -1,0 +1,25 @@
+[package]
+name = "momo-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "momo-app"
+path = "src/main.rs"
+
+[dependencies]
+momo-core = { path = "../momo-core" }
+serde_json.workspace = true
+eframe = { version = "0.31", default-features = false, features = [
+    "glow",
+    "default_fonts",
+    "x11",
+    "wayland",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.19"

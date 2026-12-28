@@ -7,18 +7,18 @@ import org.kde.kcmutils as KCM
 KCM.SimpleKCM {
     id: page
 
-    property alias cfg_displayMode: displayModeCombo.currentValue
-    property alias cfg_layoutType: layoutTypeCombo.currentValue
+    property string cfg_displayMode: "icons"
+    property string cfg_layoutType: "horizontal"
     property alias cfg_iconSize: iconSizeSpin.value
     property alias cfg_mergeFamilyMetrics: mergeCheck.checked
     property alias cfg_showSeparators: sepCheck.checked
-    property alias cfg_backgroundType: bgCombo.currentValue
+    property string cfg_backgroundType: "default"
     property alias cfg_panelPadding: padSpin.value
     property alias cfg_fontFamily: fontField.text
     property alias cfg_fontSize: fontSizeSpin.value
     property alias cfg_fontBold: fontBoldCheck.checked
     property alias cfg_updateInterval: intervalSpin.value
-    property alias cfg_memoryUnit: memUnitCombo.currentValue
+    property string cfg_memoryUnit: "gib"
     property alias cfg_allowWakeSuspendedGpu: wakeGpuCheck.checked
 
     Kirigami.FormLayout {
@@ -32,6 +32,8 @@ KCM.SimpleKCM {
                 { label: i18n("Text labels only"), value: "text" },
                 { label: i18n("Icons + text"), value: "both" }
             ]
+            currentIndex: Math.max(0, indexOfValue(page.cfg_displayMode))
+            onActivated: page.cfg_displayMode = currentValue
         }
 
         ComboBox {
@@ -43,6 +45,8 @@ KCM.SimpleKCM {
                 { label: i18n("Horizontal"), value: "horizontal" },
                 { label: i18n("Vertical"), value: "vertical" }
             ]
+            currentIndex: Math.max(0, indexOfValue(page.cfg_layoutType))
+            onActivated: page.cfg_layoutType = currentValue
         }
 
         ComboBox {
@@ -56,6 +60,8 @@ KCM.SimpleKCM {
                 { label: i18n("Shadow only"), value: "shadow" },
                 { label: i18n("Transparent"), value: "transparent" }
             ]
+            currentIndex: Math.max(0, indexOfValue(page.cfg_backgroundType))
+            onActivated: page.cfg_backgroundType = currentValue
         }
 
         SpinBox {
@@ -127,6 +133,8 @@ KCM.SimpleKCM {
                 { label: "GiB (1024)", value: "gib" },
                 { label: "GB (1000)", value: "gb" }
             ]
+            currentIndex: Math.max(0, indexOfValue(page.cfg_memoryUnit))
+            onActivated: page.cfg_memoryUnit = currentValue
         }
 
         CheckBox {

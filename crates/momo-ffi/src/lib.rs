@@ -1,6 +1,5 @@
 use momo_core::{profiles, EngineConfig, MomoEngine};
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::process::{Command, Stdio};
 
 pub type MomoCallback = extern "C" fn(user_data: *mut c_void);
 
@@ -147,11 +146,7 @@ pub unsafe extern "C" fn momo_profiles_save_json(json_ptr: *const c_char) -> boo
 
 #[no_mangle]
 pub extern "C" fn momo_launch_system_monitor() {
-    let _ = Command::new("plasma-systemmonitor")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    momo_core::launch_system_monitor();
 }
 
 #[no_mangle]

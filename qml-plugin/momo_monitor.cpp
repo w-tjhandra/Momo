@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QTimer>
 
 namespace {
 QByteArray takeRustString(char *ptr)
@@ -23,7 +24,14 @@ MomoMonitor::MomoMonitor(QObject *parent)
 {
     if (m_handle) {
         momo_engine_set_callback(m_handle, &MomoMonitor::onEngineUpdate, this);
-        momo_engine_start(m_handle);
+        // Wait briefly for QML's initial configJson binding before starting the
+        // poller thread so saved user preferences apply on the very first snapshot.
+        QTimer::singleShot(150, this, [this]() {
+            if (m_handle && !m_started) {
+                m_started = true;
+                momo_engine_start(m_handle);
+            }
+        });
     }
 }
 
@@ -102,13 +110,17 @@ void MomoMonitor::setPopupOpen(bool open)
 
 void MomoMonitor::setConfigJson(const QString &json)
 {
-    if (m_configJson == json) {
+    if (m_configJson == json && m_started) {
         return;
     }
     m_configJson = json;
     if (m_handle) {
         const QByteArray utf8 = json.toUtf8();
         momo_engine_configure(m_handle, utf8.constData());
+        if (!m_started && !json.isEmpty()) {
+            m_started = true;
+            momo_engine_start(m_handle);
+        }
     }
     emit configJsonChanged();
 }

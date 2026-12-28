@@ -1,4 +1,5 @@
 use crate::discovery::HardwareTopology;
+#[cfg(target_os = "linux")]
 use crate::sensors::{read_string, read_u64};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +13,7 @@ pub struct BatteryReading {
     pub health_pct: Option<f64>,
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_battery(topo: &HardwareTopology) -> BatteryReading {
     let Some(bat) = topo.batteries.first() else {
         return BatteryReading::default();
@@ -51,4 +53,53 @@ pub fn read_battery(topo: &HardwareTopology) -> BatteryReading {
         power_w,
         health_pct,
     }
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_battery(_topo: &HardwareTopology) -> BatteryReading {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+    unsafe {
+        let mut sps: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        if GetSystemPowerStatus(&mut sps) == 0 {
+            return BatteryReading::default();
+        }
+        let no_battery = (sps.BatteryFlag & 128) != 0 || sps.BatteryFlag == 255;
+        if no_battery {
+            return BatteryReading::default();
+        }
+
+        let capacity_pct = if sps.BatteryLifePercent <= 100 {
+            sps.BatteryLifePercent as f64
+        } else {
+            0.0
+        };
+
+        let status = if (sps.BatteryFlag & 8) != 0 {
+            "Charging"
+        } else if sps.ACLineStatus == 1 {
+            if sps.BatteryLifePercent >= 100 {
+                "Full"
+            } else {
+                "AC"
+            }
+        } else {
+            "Discharging"
+        }
+        .to_string();
+
+        BatteryReading {
+            present: true,
+            name: "BAT0".into(),
+            capacity_pct,
+            status,
+            power_w: None,
+            health_pct: None,
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn read_battery(_topo: &HardwareTopology) -> BatteryReading {
+    BatteryReading::default()
 }

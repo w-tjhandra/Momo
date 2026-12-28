@@ -1,8 +1,11 @@
-use crate::discovery::{GpuDeviceInfo, GpuVendor, HardwareTopology};
+#[cfg(target_os = "linux")]
+use crate::discovery::GpuDeviceInfo;
+use crate::discovery::{GpuVendor, HardwareTopology};
+use crate::sensors::nvml::NvmlClient;
+#[cfg(target_os = "linux")]
 use crate::sensors::{read_millideg_c, read_string, read_u64};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_uint, c_ulonglong, CString};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GpuReading {
@@ -18,137 +21,38 @@ pub struct GpuReading {
     pub power_w: Option<f64>,
 }
 
-// Minimal NVML C-ABI structs & function signatures for dynamic loading
-#[repr(C)]
-struct NvmlUtilization {
-    gpu: c_uint,
-    memory: c_uint,
-}
-
-#[repr(C)]
-struct NvmlMemory {
-    total: c_ulonglong,
-    free: c_ulonglong,
-    used: c_ulonglong,
-}
-
-type NvmlDevice = *mut std::ffi::c_void;
-
-type FnNvmlInit = unsafe extern "C" fn() -> c_int;
-type FnNvmlShutdown = unsafe extern "C" fn() -> c_int;
-type FnNvmlGetHandleByPci = unsafe extern "C" fn(*const c_char, *mut NvmlDevice) -> c_int;
-type FnNvmlGetUtil = unsafe extern "C" fn(NvmlDevice, *mut NvmlUtilization) -> c_int;
-type FnNvmlGetMem = unsafe extern "C" fn(NvmlDevice, *mut NvmlMemory) -> c_int;
-type FnNvmlGetTemp = unsafe extern "C" fn(NvmlDevice, c_uint, *mut c_uint) -> c_int;
-type FnNvmlGetClock = unsafe extern "C" fn(NvmlDevice, c_uint, *mut c_uint) -> c_int;
-type FnNvmlGetPower = unsafe extern "C" fn(NvmlDevice, *mut c_uint) -> c_int;
-
-struct NvmlClient {
-    _lib: libloading::Library,
-    fn_shutdown: FnNvmlShutdown,
-    fn_get_handle_by_pci: FnNvmlGetHandleByPci,
-    fn_get_util: FnNvmlGetUtil,
-    fn_get_mem: FnNvmlGetMem,
-    fn_get_temp: FnNvmlGetTemp,
-    fn_get_clock: FnNvmlGetClock,
-    fn_get_power: FnNvmlGetPower,
-    handles: HashMap<String, NvmlDevice>,
-}
-
-unsafe impl Send for NvmlClient {}
-
-impl NvmlClient {
-    fn try_load() -> Option<Self> {
-        unsafe {
-            let lib = libloading::Library::new("libnvidia-ml.so.1").ok()?;
-            let fn_init: libloading::Symbol<FnNvmlInit> = lib.get(b"nvmlInit_v2\0").ok()?;
-            if fn_init() != 0 {
-                return None;
-            }
-            let fn_shutdown: FnNvmlShutdown = *lib.get(b"nvmlShutdown\0").ok()?;
-            let fn_get_handle_by_pci: FnNvmlGetHandleByPci =
-                *lib.get(b"nvmlDeviceGetHandleByPciBusId_v2\0").ok()?;
-            let fn_get_util: FnNvmlGetUtil = *lib.get(b"nvmlDeviceGetUtilizationRates\0").ok()?;
-            let fn_get_mem: FnNvmlGetMem = *lib.get(b"nvmlDeviceGetMemoryInfo\0").ok()?;
-            let fn_get_temp: FnNvmlGetTemp = *lib.get(b"nvmlDeviceGetTemperature\0").ok()?;
-            let fn_get_clock: FnNvmlGetClock = *lib.get(b"nvmlDeviceGetClockInfo\0").ok()?;
-            let fn_get_power: FnNvmlGetPower = *lib.get(b"nvmlDeviceGetPowerUsage\0").ok()?;
-
-            Some(Self {
-                _lib: lib,
-                fn_shutdown,
-                fn_get_handle_by_pci,
-                fn_get_util,
-                fn_get_mem,
-                fn_get_temp,
-                fn_get_clock,
-                fn_get_power,
-                handles: HashMap::new(),
-            })
-        }
-    }
-
-    fn query_pci(&mut self, pci_slot: &str, out: &mut GpuReading) -> bool {
-        let dev = if let Some(&h) = self.handles.get(pci_slot) {
-            h
-        } else {
-            let Ok(c_slot) = CString::new(pci_slot) else {
-                return false;
-            };
-            let mut h: NvmlDevice = std::ptr::null_mut();
-            let rc = unsafe { (self.fn_get_handle_by_pci)(c_slot.as_ptr(), &mut h) };
-            if rc != 0 || h.is_null() {
-                return false;
-            }
-            self.handles.insert(pci_slot.to_string(), h);
-            h
-        };
-
-        unsafe {
-            let mut util = NvmlUtilization { gpu: 0, memory: 0 };
-            if (self.fn_get_util)(dev, &mut util) == 0 {
-                out.usage_pct = Some(util.gpu as f64);
-            }
-            let mut mem = NvmlMemory {
-                total: 0,
-                free: 0,
-                used: 0,
-            };
-            if (self.fn_get_mem)(dev, &mut mem) == 0 {
-                out.vram_used_bytes = Some(mem.used);
-                out.vram_total_bytes = Some(mem.total);
-            }
-            let mut temp: c_uint = 0;
-            // NVML_TEMPERATURE_GPU == 0
-            if (self.fn_get_temp)(dev, 0, &mut temp) == 0 {
-                out.temp_c = Some(temp as f64);
-            }
-            let mut clock: c_uint = 0;
-            // NVML_CLOCK_GRAPHICS == 0
-            if (self.fn_get_clock)(dev, 0, &mut clock) == 0 {
-                out.freq_mhz = Some(clock as u64);
-            }
-            let mut power_mw: c_uint = 0;
-            if (self.fn_get_power)(dev, &mut power_mw) == 0 {
-                out.power_w = Some(power_mw as f64 / 1000.0);
-            }
-        }
-        true
-    }
-}
-
-impl Drop for NvmlClient {
-    fn drop(&mut self) {
-        unsafe {
-            (self.fn_shutdown)();
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct GpuSensor {
     nvml: Option<NvmlClient>,
     nvml_attempted: bool,
+    #[cfg(target_os = "windows")]
+    pdh_gpu: Option<WinGpuPdh>,
+    #[cfg(target_os = "windows")]
+    pdh_attempted: bool,
+}
+
+#[cfg(target_os = "windows")]
+struct WinGpuPdh {
+    query: crate::sensors::win_pdh::PdhQuery,
+    counter: crate::sensors::win_pdh::PdhCounterHandle,
+}
+
+#[cfg(target_os = "windows")]
+impl WinGpuPdh {
+    fn try_new() -> Option<Self> {
+        let query = crate::sensors::win_pdh::PdhQuery::new()?;
+        let counter = query.add_english_counter(r"\GPU Engine(*engtype_3D)\Utilization Percentage")?;
+        Some(Self { query, counter })
+    }
+
+    fn read_usage_pct(&mut self) -> Option<f64> {
+        if !self.query.collect() {
+            return None;
+        }
+        self.query
+            .read_double(self.counter)
+            .map(|v| v.clamp(0.0, 100.0))
+    }
 }
 
 impl GpuSensor {
@@ -182,11 +86,12 @@ impl GpuSensor {
                 ..Default::default()
             };
 
+            #[cfg(target_os = "linux")]
             match gpu.vendor {
                 GpuVendor::Nvidia => {
                     // Crucial for hybrid laptops: never wake a runtime-suspended dGPU
-                    let runtime_status =
-                        read_string(&gpu.device_dir.join("power/runtime_status")).unwrap_or_default();
+                    let runtime_status = read_string(&gpu.device_dir.join("power/runtime_status"))
+                        .unwrap_or_default();
                     if runtime_status == "suspended" && !allow_wake_suspended {
                         reading.suspended = true;
                         results.push(reading);
@@ -205,6 +110,39 @@ impl GpuSensor {
                 GpuVendor::Unknown => read_generic_hwmon(gpu, &mut reading),
             }
 
+            #[cfg(target_os = "windows")]
+            {
+                let _ = allow_wake_suspended;
+                match gpu.vendor {
+                    GpuVendor::Nvidia => {
+                        if !self.nvml_attempted {
+                            self.nvml_attempted = true;
+                            self.nvml = NvmlClient::try_load();
+                        }
+                        if let Some(client) = &mut self.nvml {
+                            let idx = gpu.card_name.parse::<u32>().unwrap_or(0);
+                            client.query_index(idx, &mut reading);
+                        }
+                    }
+                    _ => {
+                        if !self.pdh_attempted {
+                            self.pdh_attempted = true;
+                            self.pdh_gpu = WinGpuPdh::try_new();
+                        }
+                        if let Some(pdh) = &mut self.pdh_gpu {
+                            reading.usage_pct = pdh.read_usage_pct();
+                        }
+                    }
+                }
+            }
+
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+            {
+                let _ = allow_wake_suspended;
+                let _ = &self.nvml;
+                let _ = self.nvml_attempted;
+            }
+
             results.push(reading);
         }
 
@@ -212,6 +150,7 @@ impl GpuSensor {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn read_amd_sysfs(gpu: &GpuDeviceInfo, out: &mut GpuReading) {
     if let Some(u) = read_u64(&gpu.device_dir.join("gpu_busy_percent")) {
         out.usage_pct = Some(u as f64);
@@ -225,6 +164,7 @@ fn read_amd_sysfs(gpu: &GpuDeviceInfo, out: &mut GpuReading) {
     read_generic_hwmon(gpu, out);
 }
 
+#[cfg(target_os = "linux")]
 fn read_intel_sysfs(gpu: &GpuDeviceInfo, out: &mut GpuReading) {
     // Check modern xe / i915 gt freq paths via drm card dir parent
     let card_dir = std::path::Path::new("/sys/class/drm").join(&gpu.card_name);
@@ -241,6 +181,7 @@ fn read_intel_sysfs(gpu: &GpuDeviceInfo, out: &mut GpuReading) {
     read_generic_hwmon(gpu, out);
 }
 
+#[cfg(target_os = "linux")]
 fn read_generic_hwmon(gpu: &GpuDeviceInfo, out: &mut GpuReading) {
     let Some(hwmon) = &gpu.hwmon_dir else {
         return;

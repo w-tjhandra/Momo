@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use std::fs;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -20,6 +21,7 @@ pub fn format_uptime(seconds: u64) -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn read_uptime() -> UptimeReading {
     let seconds = fs::read_to_string("/proc/uptime")
         .ok()
@@ -29,6 +31,24 @@ pub fn read_uptime() -> UptimeReading {
     UptimeReading {
         seconds,
         formatted: format_uptime(seconds),
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_uptime() -> UptimeReading {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    let seconds = unsafe { GetTickCount64() } / 1000;
+    UptimeReading {
+        seconds,
+        formatted: format_uptime(seconds),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn read_uptime() -> UptimeReading {
+    UptimeReading {
+        seconds: 0,
+        formatted: format_uptime(0),
     }
 }
 

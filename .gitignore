@@ -1,0 +1,13 @@
+# Rust build artifacts
+/target/
+
+# Qt6 QML plugin build artifacts
+qml-plugin/*.o
+qml-plugin/moc_*.cpp
+qml-plugin/libmomoqml.so
+
+# OS & editor temporary files
+.DS_Store
+Thumbs.db
+*~
+*.swp

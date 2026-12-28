@@ -138,6 +138,7 @@ PlasmoidItem {
             list.push(metricId);
         }
         Plasmoid.configuration.pinnedMetrics = list.join(",");
+        Plasmoid.configuration.writeConfig();
     }
 
     function reloadProfiles() {
@@ -160,6 +161,7 @@ PlasmoidItem {
                     }
                 }
                 Plasmoid.configuration.activeProfileId = profileId;
+                Plasmoid.configuration.writeConfig();
                 root.profilesStore.active_id = profileId;
                 momoEngine.saveProfilesJson(JSON.stringify(root.profilesStore));
                 break;
@@ -184,6 +186,7 @@ PlasmoidItem {
 
     Component.onCompleted: {
         root.reloadProfiles();
+        momoEngine.configJson = root.builtConfigJson;
         Plasmoid.backgroundHints = root.isPlanar
             ? (root.backgroundType === "shadow" ? PlasmaCore.Types.ShadowBackground
                 : (root.backgroundType === "transparent" ? PlasmaCore.Types.NoBackground : PlasmaCore.Types.DefaultBackground))

@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::ffi::CStr;
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::time::Instant;
 
@@ -71,6 +74,26 @@ pub fn parse_proc_net_dev(content: &str) -> (u64, u64, Option<String>) {
 }
 
 impl NetworkSensor {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn update_counters(&mut self, now: Instant, rx: u64, tx: u64, out: &mut NetworkReading) {
+        let base_rx = *self.base_rx.get_or_insert(rx);
+        let base_tx = *self.base_tx.get_or_insert(tx);
+        out.session_down_bytes = rx.saturating_sub(base_rx);
+        out.session_up_bytes = tx.saturating_sub(base_tx);
+
+        if let Some(prev_t) = self.prev_time {
+            let dt = now.duration_since(prev_t).as_secs_f64();
+            if dt > 0.05 {
+                out.down_bps = rx.saturating_sub(self.prev_rx) as f64 / dt;
+                out.up_bps = tx.saturating_sub(self.prev_tx) as f64 / dt;
+            }
+        }
+        self.prev_rx = rx;
+        self.prev_tx = tx;
+        self.prev_time = Some(now);
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn read(&mut self, want_signal: bool, want_ip: bool) -> NetworkReading {
         let now = Instant::now();
         let mut out = NetworkReading::default();
@@ -78,22 +101,7 @@ impl NetworkSensor {
         if let Ok(content) = fs::read_to_string("/proc/net/dev") {
             let (rx, tx, active) = parse_proc_net_dev(&content);
             out.active_iface = active;
-
-            let base_rx = *self.base_rx.get_or_insert(rx);
-            let base_tx = *self.base_tx.get_or_insert(tx);
-            out.session_down_bytes = rx.saturating_sub(base_rx);
-            out.session_up_bytes = tx.saturating_sub(base_tx);
-
-            if let Some(prev_t) = self.prev_time {
-                let dt = now.duration_since(prev_t).as_secs_f64();
-                if dt > 0.05 {
-                    out.down_bps = rx.saturating_sub(self.prev_rx) as f64 / dt;
-                    out.up_bps = tx.saturating_sub(self.prev_tx) as f64 / dt;
-                }
-            }
-            self.prev_rx = rx;
-            self.prev_tx = tx;
-            self.prev_time = Some(now);
+            self.update_counters(now, rx, tx, &mut out);
         }
 
         if want_signal {
@@ -112,8 +120,143 @@ impl NetworkSensor {
 
         out
     }
+
+    #[cfg(target_os = "windows")]
+    pub fn read(&mut self, _want_signal: bool, want_ip: bool) -> NetworkReading {
+        let now = Instant::now();
+        let mut out = NetworkReading::default();
+
+        if let Some((rx, tx, active)) = read_win_if_totals() {
+            out.active_iface = active;
+            self.update_counters(now, rx, tx, &mut out);
+        }
+
+        if want_ip {
+            out.local_ip = read_win_ipv4();
+        }
+
+        out
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    pub fn read(&mut self, _want_signal: bool, _want_ip: bool) -> NetworkReading {
+        let _ = (&self.prev_rx, &self.prev_tx, &self.base_rx, &self.base_tx, &self.prev_time);
+        NetworkReading::default()
+    }
 }
 
+#[cfg(target_os = "windows")]
+fn read_win_if_totals() -> Option<(u64, u64, Option<String>)> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIfTable2, MIB_IF_TABLE2,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+
+    unsafe {
+        let mut table_ptr: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if GetIfTable2(&mut table_ptr) != 0 || table_ptr.is_null() {
+            return None;
+        }
+
+        let count = (*table_ptr).NumEntries as usize;
+        let first_row = (*table_ptr).Table.as_ptr();
+        let rows = std::slice::from_raw_parts(first_row, count);
+
+        let mut total_rx = 0u64;
+        let mut total_tx = 0u64;
+        let mut best: Option<(u64, String)> = None;
+
+        for row in rows {
+            // Skip non-operational, loopback (24), tunnel (131), and non-physical adapters.
+            if row.OperStatus != IfOperStatusUp
+                || row.Type == 24
+                || row.Type == 131
+                || row.PhysicalAddressLength == 0
+            {
+                continue;
+            }
+            let rx = row.InOctets;
+            let tx = row.OutOctets;
+            total_rx = total_rx.saturating_add(rx);
+            total_tx = total_tx.saturating_add(tx);
+            let sum = rx.saturating_add(tx);
+            if best.as_ref().map(|(b, _)| sum > *b).unwrap_or(true) {
+                let end = row
+                    .Alias
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(row.Alias.len());
+                let name = String::from_utf16_lossy(&row.Alias[..end]);
+                best = Some((sum, name));
+            }
+        }
+
+        FreeMibTable(table_ptr as *const _);
+        Some((total_rx, total_tx, best.map(|(_, n)| n)))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_win_ipv4() -> Option<String> {
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut buf_len: u32 = 16 * 1024;
+    let mut buf = vec![0u8; buf_len as usize];
+
+    unsafe {
+        let mut rc = GetAdaptersAddresses(
+            AF_INET as u32,
+            flags,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+            &mut buf_len,
+        );
+        if rc == ERROR_BUFFER_OVERFLOW {
+            buf.resize(buf_len as usize, 0);
+            rc = GetAdaptersAddresses(
+                AF_INET as u32,
+                flags,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut buf_len,
+            );
+        }
+        if rc != NO_ERROR {
+            return None;
+        }
+
+        let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !cur.is_null() {
+            let adapter = &*cur;
+            // Skip loopback (24) and tunnel (131)
+            if adapter.IfType != 24 && adapter.IfType != 131 {
+                let mut u = adapter.FirstUnicastAddress;
+                while !u.is_null() {
+                    let addr = (*u).Address.lpSockaddr;
+                    if !addr.is_null() && (*addr).sa_family == AF_INET {
+                        let sin = &*(addr as *const SOCKADDR_IN);
+                        let bytes = sin.sin_addr.S_un.S_addr.to_ne_bytes();
+                        let ip = std::net::Ipv4Addr::from(bytes);
+                        if !ip.is_loopback() && !ip.is_unspecified() {
+                            return Some(ip.to_string());
+                        }
+                    }
+                    u = (*u).Next;
+                }
+            }
+            cur = adapter.Next;
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
 fn read_wifi_signal_pct() -> Option<f64> {
     let raw = fs::read_to_string("/proc/net/wireless").ok()?;
     for line in raw.lines().skip(2) {
@@ -140,6 +283,7 @@ fn read_wifi_signal_pct() -> Option<f64> {
     None
 }
 
+#[cfg(target_os = "linux")]
 fn read_ipv4_map() -> HashMap<String, String> {
     let mut map = HashMap::new();
     unsafe {

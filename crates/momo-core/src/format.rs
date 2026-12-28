@@ -295,30 +295,32 @@ pub fn format_snapshot(
                             true,
                         ));
                     }
-                    items.push(p_item(
-                        cfg,
-                        "cpu.load1",
-                        "Load (1m)",
-                        format!("{:.2}", raw.cpu.load1),
-                        String::new(),
-                        true,
-                    ));
-                    items.push(p_item(
-                        cfg,
-                        "cpu.load5",
-                        "Load (5m)",
-                        format!("{:.2}", raw.cpu.load5),
-                        String::new(),
-                        true,
-                    ));
-                    items.push(p_item(
-                        cfg,
-                        "cpu.load15",
-                        "Load (15m)",
-                        format!("{:.2}", raw.cpu.load15),
-                        String::new(),
-                        true,
-                    ));
+                    if !cfg!(target_os = "windows") {
+                        items.push(p_item(
+                            cfg,
+                            "cpu.load1",
+                            "Load (1m)",
+                            format!("{:.2}", raw.cpu.load1),
+                            String::new(),
+                            true,
+                        ));
+                        items.push(p_item(
+                            cfg,
+                            "cpu.load5",
+                            "Load (5m)",
+                            format!("{:.2}", raw.cpu.load5),
+                            String::new(),
+                            true,
+                        ));
+                        items.push(p_item(
+                            cfg,
+                            "cpu.load15",
+                            "Load (15m)",
+                            format!("{:.2}", raw.cpu.load15),
+                            String::new(),
+                            true,
+                        ));
+                    }
                     for (i, pct) in raw.cpu.per_core_pct.iter().enumerate() {
                         items.push(p_item(
                             cfg,

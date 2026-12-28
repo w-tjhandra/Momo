@@ -55,6 +55,7 @@ private:
     QVariantList m_popupGroups;
     QVariantMap m_hardwareInfo;
     bool m_ready = false;
+    bool m_started = false;
     bool m_popupOpen = false;
     QString m_configJson;
     QByteArray m_lastHardwareRaw;

@@ -193,19 +193,20 @@ Item {
             }
 
             Loader {
+                id: segLoader
                 active: !!(modelData.segments && modelData.segments.length > 0)
                 visible: active
                 sourceComponent: segmentsRowComp
                 Layout.alignment: Qt.AlignVCenter
                 onLoaded: {
-                    item.segments = modelData.segments;
-                    item.parentKey = modelData.key || ("idx:" + index);
+                    segLoader.item.segments = modelData.segments;
+                    segLoader.item.parentKey = modelData.key || ("idx:" + index);
                 }
                 Connections {
                     target: compactRoot
                     function onMetricsModelChanged() {
-                        if (item && modelData && modelData.segments) {
-                            item.segments = modelData.segments;
+                        if (segLoader.item && modelData && modelData.segments) {
+                            segLoader.item.segments = modelData.segments;
                         }
                     }
                 }
@@ -244,13 +245,22 @@ Item {
                 }
 
                 Loader {
+                    id: vertSegLoader
                     active: !!(modelData.segments && modelData.segments.length > 0)
                     visible: active
                     sourceComponent: segmentsRowComp
                     Layout.alignment: Qt.AlignHCenter
                     onLoaded: {
-                        item.segments = modelData.segments;
-                        item.parentKey = modelData.key || ("idx:" + index);
+                        vertSegLoader.item.segments = modelData.segments;
+                        vertSegLoader.item.parentKey = modelData.key || ("idx:" + index);
+                    }
+                    Connections {
+                        target: compactRoot
+                        function onMetricsModelChanged() {
+                            if (vertSegLoader.item && modelData && modelData.segments) {
+                                vertSegLoader.item.segments = modelData.segments;
+                            }
+                        }
                     }
                 }
 
