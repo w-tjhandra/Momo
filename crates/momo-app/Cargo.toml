@@ -22,17 +22,18 @@ eframe = { version = "0.31", default-features = false, features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-x11rb = { version = "0.13", features = ["randr", "screensaver"] }
+x11rb = { version = "0.13", features = ["randr", "screensaver", "shape"] }
 winit = { version = "0.30", default-features = false, features = ["x11"] }
 ksni = "0.2"
 dbus = "0.9"
 url = "2"
 wayland-client = "0.31"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.19"
-windows = { version = "0.58", features = ["Media_Control", "Storage_Streams", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_WinRT"] }
+windows = { version = "0.58", features = ["UI_Notifications_Management", "Foundation", "Media_Control", "Storage_Streams", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_WinRT"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

@@ -74,6 +74,26 @@ pub fn parse_proc_net_dev(content: &str) -> (u64, u64, Option<String>) {
 }
 
 impl NetworkSensor {
+    pub(crate) fn invalidate_rate(&mut self) {
+        self.prev_time = None;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn observe(
+        &mut self,
+        now: Instant,
+        sample: Option<(u64, u64, Option<String>)>,
+    ) -> NetworkReading {
+        let mut out = NetworkReading::default();
+        if let Some((rx, tx, Some(iface))) = sample {
+            out.active_iface = Some(iface);
+            self.update_counters(now, rx, tx, &mut out);
+        } else {
+            self.invalidate_rate();
+        }
+        out
+    }
+
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn update_counters(&mut self, now: Instant, rx: u64, tx: u64, out: &mut NetworkReading) {
         let base_rx = *self.base_rx.get_or_insert(rx);
@@ -96,13 +116,10 @@ impl NetworkSensor {
     #[cfg(target_os = "linux")]
     pub fn read(&mut self, want_signal: bool, want_ip: bool) -> NetworkReading {
         let now = Instant::now();
-        let mut out = NetworkReading::default();
-
-        if let Ok(content) = fs::read_to_string("/proc/net/dev") {
-            let (rx, tx, active) = parse_proc_net_dev(&content);
-            out.active_iface = active;
-            self.update_counters(now, rx, tx, &mut out);
-        }
+        let sample = fs::read_to_string("/proc/net/dev")
+            .ok()
+            .map(|content| parse_proc_net_dev(&content));
+        let mut out = self.observe(now, sample);
 
         if want_signal {
             out.wifi_signal_pct = read_wifi_signal_pct();
@@ -124,12 +141,7 @@ impl NetworkSensor {
     #[cfg(target_os = "windows")]
     pub fn read(&mut self, _want_signal: bool, want_ip: bool) -> NetworkReading {
         let now = Instant::now();
-        let mut out = NetworkReading::default();
-
-        if let Some((rx, tx, active)) = read_win_if_totals() {
-            out.active_iface = active;
-            self.update_counters(now, rx, tx, &mut out);
-        }
+        let mut out = self.observe(now, read_win_if_totals());
 
         if want_ip {
             out.local_ip = read_win_ipv4();
@@ -314,6 +326,21 @@ fn read_ipv4_map() -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phase9_resume_rebases_rates_but_keeps_session_bytes() {
+        use std::time::Duration;
+        let mut sensor = NetworkSensor::default();
+        let start = Instant::now();
+        let sample = |rx, tx| Some((rx, tx, Some("eth0".into())));
+        sensor.observe(start, sample(100, 200));
+        sensor.observe(start, Some((0, 0, None)));
+        let out = sensor.observe(start + Duration::from_secs(1), sample(1100, 2200));
+        assert_eq!((out.down_bps, out.up_bps), (0., 0.));
+        assert_eq!((out.session_down_bytes, out.session_up_bytes), (1000, 2000));
+        let out = sensor.observe(start + Duration::from_secs(3), sample(1300, 2300));
+        assert_eq!((out.down_bps, out.up_bps), (100., 50.));
+    }
 
     #[test]
     fn test_parse_proc_net_dev() {

@@ -6,7 +6,7 @@ pub mod sensors;
 
 pub use config::{
     config_dir, config_path, load_config, save_config, EngineConfig, GroupConfig, MemoryUnit,
-    Thresholds, Visibility,
+    Persona, Thresholds, Visibility,
 };
 pub use discovery::{discover_hardware, HardwareTopology};
 pub use format::{
@@ -39,6 +39,17 @@ struct SharedState {
     last_sample_us: u64,
     first_sample_ms: Option<f64>,
     callback: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+fn rescan_due(requested: bool, gap: Duration) -> bool {
+    requested || gap >= Duration::from_secs(30)
+}
+
+#[test]
+fn phase9_long_sleep_refreshes_topology() {
+    assert!(rescan_due(true, Duration::ZERO));
+    assert!(!rescan_due(false, Duration::from_secs(11)));
+    assert!(rescan_due(false, Duration::from_secs(60)));
 }
 
 struct Sampler {
@@ -206,6 +217,8 @@ impl MomoEngine {
                 let start_t = Instant::now();
                 let mut sampler = Sampler::new();
                 let mut topo = discover_hardware();
+                // Instant can exclude suspend on Linux. Use wall time only for gap detection.
+                let mut last_poll = std::time::SystemTime::now();
                 let mut first = true;
 
                 {
@@ -232,7 +245,13 @@ impl MomoEngine {
                         break;
                     }
 
-                    if do_rescan {
+                    let now = std::time::SystemTime::now();
+                    let gap = now.duration_since(last_poll).unwrap_or_default();
+                    last_poll = now;
+                    if rescan_due(do_rescan, gap) {
+                        sampler.net.invalidate_rate();
+                        sampler.gpu = GpuSensor::default();
+                        sampler.disk = DiskSensor::default();
                         topo = discover_hardware();
                         let (lock, _) = &*shared;
                         if let Ok(mut st) = lock.lock() {

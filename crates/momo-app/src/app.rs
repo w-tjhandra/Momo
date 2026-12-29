@@ -9,7 +9,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, Margin, Pos2, RichText, Stroke, Vec2, ViewportCommand,
 };
 use momo_core::profiles::{self, ProfileEntry, ProfilesStore};
-use momo_core::{config::UiMode, RawSnapshot};
+use momo_core::{config::UiMode, Persona, RawSnapshot};
 use momo_core::{
     launch_system_monitor, save_config, CompactItem, EngineConfig, MemoryUnit, MomoEngine,
     PopupGroup, Visibility,
@@ -26,12 +26,107 @@ enum ViewMode {
     Settings,
 }
 
+fn update_media<T>(media: &mut Option<T>, visible: bool, wanted: bool, start: impl FnOnce() -> T) {
+    if visible && wanted {
+        media.get_or_insert_with(start);
+    } else {
+        *media = None;
+    }
+}
+
+fn banner_eligible(view: ViewMode, covered: bool, charge: &Charge, now: f64) -> bool {
+    view == ViewMode::Compact && (covered || !charge.active(now))
+}
+
+#[test]
+fn charging_pop_preserves_fullscreen_banners() {
+    let mut charge = Charge::default();
+    charge.update(false, 0.0);
+    assert!(charge.update(true, 1.0));
+    assert!(!banner_eligible(ViewMode::Compact, false, &charge, 2.0));
+    assert!(banner_eligible(ViewMode::Compact, true, &charge, 2.0));
+    assert!(banner_eligible(ViewMode::Compact, false, &charge, 3.5));
+    assert!(!banner_eligible(ViewMode::Popup, false, &charge, 3.5));
+}
+
+#[test]
+fn phase9_hide_disconnects_media_until_restore() {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let mut worker = Some(tx);
+    update_media(&mut worker, true, true, || panic!("duplicate worker"));
+    update_media(&mut worker, false, true, || panic!("hidden worker"));
+    assert_eq!(
+        rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    );
+    update_media(&mut worker, true, true, || std::sync::mpsc::channel().0);
+    assert!(worker.is_some());
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     General,
+    System,
     Metrics,
     Thresholds,
     Profiles,
+    Style,
+}
+
+fn card(ui: &mut egui::Ui, title: &str, color: Color32, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::NONE
+        .fill(theme::SURFACE)
+        .corner_radius(16)
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width().max(1.));
+            ui.spacing_mut().item_spacing.y = 4.;
+            if !title.is_empty() {
+                ui.label(RichText::new(title).font(theme::heading(13.)).color(color));
+                ui.add_space(1.);
+            }
+            body(ui);
+        });
+}
+fn toggle(ui: &mut egui::Ui, value: &mut bool, text: &str) -> bool {
+    let (r, res) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.), egui::Sense::click());
+    if res.clicked() {
+        *value = !*value;
+    }
+    res.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, text)
+    });
+    let t = ui.ctx().animate_bool_with_time(res.id, *value, 0.16);
+    let track =
+        egui::Rect::from_center_size(r.right_center() - Vec2::new(18., 0.), Vec2::new(36., 20.));
+    let p = ui.painter();
+    if res.hovered() || res.has_focus() {
+        p.rect_filled(
+            r.expand2(Vec2::new(5., 1.)),
+            7.,
+            Color32::from_white_alpha(13),
+        );
+    }
+    p.text(
+        r.left_center(),
+        egui::Align2::LEFT_CENTER,
+        text,
+        egui::FontId::proportional(14.),
+        theme::TEXT,
+    );
+    p.rect_filled(
+        track,
+        10.,
+        Color32::from_rgb(65, 65, 81).lerp_to_gamma(theme::PINK, t),
+    );
+    p.circle_filled(
+        track.center() + Vec2::new((t - 0.5) * 16., 0.),
+        7.,
+        theme::TEXT.lerp_to_gamma(theme::BG, t),
+    );
+    res.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 const GROUP_META: &[(&str, &str, &[&str])] = &[
@@ -84,10 +179,19 @@ pub struct MomoApp {
     profiles: ProfilesStore,
     tray: TrayHandle,
     #[cfg(windows)]
-    watch: Arc<AtomicBool>,
+    hwnd: isize,
+    #[cfg(target_os = "linux")]
+    plasma: platform::plasma::Active,
+    next_cover: f64,
+    covered: bool,
+    suppressed: bool,
+    #[cfg(target_os = "linux")]
+    banner_layer: bool,
+    confirm_quit: bool,
     dirty: Arc<AtomicBool>,
     raw: RawSnapshot,
     history: History,
+    insight: crate::insight::Insight,
     charge: Charge,
     pinned: bool,
     hover_since: Option<f64>,
@@ -98,6 +202,7 @@ pub struct MomoApp {
     next_screen: f64,
     scale: f32,
     position: Option<Pos2>,
+    face_mood: Mood,
     title: theme::Title,
     companion: crate::companion::Companion,
     idle: crate::idle::Idle,
@@ -116,7 +221,10 @@ pub struct MomoApp {
     needs_onscreen_pos: bool,
     view: ViewMode,
     settings_tab: SettingsTab,
+    settings_height: f32,
     visible: bool,
+    feed: Option<crate::notices::Feed>,
+    banner: crate::notices::Banner,
     #[cfg(target_os = "linux")]
     above_watch: Option<platform::AboveWatch>,
     level_pending: bool,
@@ -176,12 +284,15 @@ impl MomoApp {
             .collect();
 
         let eframe_hwnd = Arc::new(AtomicIsize::new(extract_win32_hwnd(cc)));
+        #[cfg(windows)]
+        if config.widget_mode {
+            platform::widget(eframe_hwnd.load(Ordering::Relaxed));
+        }
         let tray = spawn_tray(cc.egui_ctx.clone(), tray_profiles, Arc::clone(&eframe_hwnd));
         if force_floating {
             config.ui_mode = UiMode::Floating;
         }
-        #[cfg(windows)]
-        let watch = platform::watch(eframe_hwnd.load(Ordering::Relaxed), cc.egui_ctx.clone());
+
         let mut engine_raw = MomoEngine::new();
         engine_raw.configure(config.clone());
         engine_raw.set_popup_open(false);
@@ -213,10 +324,19 @@ impl MomoApp {
             profiles,
             tray,
             #[cfg(windows)]
-            watch,
+            hwnd: eframe_hwnd.load(Ordering::Relaxed),
+            #[cfg(target_os = "linux")]
+            plasma: platform::plasma::Active::start(cc.egui_ctx.clone()),
+            next_cover: 0.,
+            covered: false,
+            suppressed: false,
+            #[cfg(target_os = "linux")]
+            banner_layer: false,
+            confirm_quit: false,
             dirty,
             raw: Default::default(),
             history: Default::default(),
+            insight: Default::default(),
             charge: Default::default(),
             pinned: false,
             hover_since: None,
@@ -227,6 +347,7 @@ impl MomoApp {
             next_screen: 0.,
             scale: 0.,
             position: None,
+            face_mood: Mood::Chill,
             title: Default::default(),
             motion: Motion::default(),
             previous_frame: None,
@@ -243,7 +364,10 @@ impl MomoApp {
             needs_onscreen_pos: start_hidden,
             view: ViewMode::Compact,
             settings_tab: SettingsTab::General,
+            settings_height: 556.,
             visible: !start_hidden,
+            feed: None,
+            banner: Default::default(),
             #[cfg(target_os = "linux")]
             above_watch: platform::AboveWatch::new(cc),
             level_pending: true,
@@ -275,6 +399,8 @@ impl MomoApp {
     }
 
     fn set_view(&mut self, ctx: &egui::Context, next: ViewMode) {
+        self.confirm_quit = false;
+        self.banner.clear();
         self.hide_after_init = false;
         self.hover_open = false;
         self.hover_blocked = true;
@@ -454,7 +580,6 @@ impl MomoApp {
                 TrayCommand::OpenSystemMonitor => {
                     launch_system_monitor();
                 }
-                TrayCommand::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
             }
         }
     }
@@ -494,6 +619,7 @@ impl MomoApp {
                 polled("net").then_some(r.network.up_bps + r.network.down_bps),
             ],
         );
+        self.insight.sample(now, &r, &self.config);
         self.raw = r;
         self.compact_items = f.compact_items;
         if self.view == ViewMode::Popup {
@@ -544,14 +670,19 @@ impl MomoApp {
     fn face(&self, ui: &mut egui::Ui, size: f32) {
         if self.config.show_mascot {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
-            mascot::paint(
+            crate::persona::paint(
                 ui.painter(),
-                if self.view == ViewMode::Compact && size == 32. && rect.center().x > 60. {
+                if self.view == ViewMode::Compact
+                    && size == 32.
+                    && (rect.center().x > 60. || self.banner.active(ui.input(|i| i.time)))
+                {
                     rect.center()
                 } else {
                     Pos2::new(30. + 10. * self.motion.phase, 22. + 12. * self.motion.phase)
                 },
                 32. + 14. * self.motion.phase,
+                self.config.persona,
+                self.face_mood,
                 &self.motion.face,
                 self.music_since.map(|_| self.beat.x),
                 ui.input(|i| i.time),
@@ -565,6 +696,7 @@ impl MomoApp {
         pop: bool,
         bubble: Option<(&str, f32)>,
         baseline: f32,
+        notice: bool,
     ) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
@@ -578,7 +710,11 @@ impl MomoApp {
                 );
             }
             self.face(ui, 32.);
-            if !pop && self.config.show_mascot {
+            if notice {
+                self.banner.paint(ui, ui.input(|i| i.time));
+                return;
+            }
+            if !pop && self.config.show_mascot && self.config.persona == Persona::Cute {
                 self.companion
                     .hearts(ui.painter(), Pos2::new(30., 22.), ui.input(|i| i.time));
             }
@@ -683,8 +819,15 @@ impl MomoApp {
             egui::Sense::click_and_drag(),
         );
         if resp.clicked() {
+            if notice {
+                self.banner.clear();
+                self.hover_blocked = true;
+                ctx.request_repaint();
+                return;
+            }
             if !pop
                 && self.config.show_mascot
+                && self.config.persona == Persona::Cute
                 && resp
                     .interact_pointer_pos()
                     .is_some_and(|p| p.distance(Pos2::new(30., 22.)) <= 17.)
@@ -801,7 +944,8 @@ impl MomoApp {
                     self.set_view(ctx, ViewMode::Compact);
                 }
 
-                self.title.update(mood, ui.input(|i| i.time));
+                self.title
+                    .update(mood, ui.input(|i| i.time), self.insight.load);
                 let title = self.title.draw(ui);
                 if title.drag_started() && self.config.ui_mode == UiMode::Floating {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -971,6 +1115,7 @@ impl MomoApp {
         ui.add_space(6. * (1. - charts));
         ui.scope(|ui| {
             ui.multiply_opacity(charts);
+            self.insight.draw(ui);
             self.charts(ui);
         });
         ui.multiply_opacity(self.motion.fade(0.47));
@@ -1097,11 +1242,13 @@ impl MomoApp {
     fn render_settings(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let mut changed = false;
 
+        ui.spacing_mut().item_spacing = Vec2::new(6., 7.);
         ui.horizontal(|ui| {
+            self.face(ui, 46.);
             let title = ui.add(
                 egui::Label::new(
-                    RichText::new("Momo Settings")
-                        .font(theme::heading(20.))
+                    RichText::new("Momo settings")
+                        .font(theme::heading(21.))
                         .color(theme::TEXT),
                 )
                 .sense(egui::Sense::drag()),
@@ -1110,143 +1257,343 @@ impl MomoApp {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Done").clicked() {
+                if ui
+                    .add_sized(
+                        [68., 30.],
+                        egui::Button::new(
+                            RichText::new("Done")
+                                .font(theme::heading(14.))
+                                .color(theme::BG),
+                        )
+                        .fill(theme::PINK)
+                        .corner_radius(16),
+                    )
+                    .clicked()
+                {
                     self.set_view(ctx, ViewMode::Compact);
+                }
+                let text = if self.confirm_quit {
+                    "Confirm quit"
+                } else {
+                    "Quit Momo"
+                };
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(text).color(if self.confirm_quit {
+                            Color32::LIGHT_RED
+                        } else {
+                            theme::MUTED
+                        }))
+                        .corner_radius(15)
+                        .min_size(Vec2::new(82., 30.)),
+                    )
+                    .clicked()
+                {
+                    if self.confirm_quit {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    } else {
+                        self.confirm_quit = true;
+                    }
                 }
             });
         });
-
-        ui.separator();
-
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.settings_tab, SettingsTab::General, "General");
-            ui.selectable_value(&mut self.settings_tab, SettingsTab::Metrics, "Metrics");
-            ui.selectable_value(
-                &mut self.settings_tab,
-                SettingsTab::Thresholds,
-                "Thresholds",
-            );
-            ui.selectable_value(&mut self.settings_tab, SettingsTab::Profiles, "Profiles");
-        });
-
-        ui.separator();
-
-        egui::ScrollArea::vertical()
-            .max_height(415.0)
+        egui::Frame::NONE
+            .fill(theme::SURFACE)
+            .corner_radius(18)
+            .inner_margin(4)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    let width = (ui.available_width() - 10.) / 6.;
+                    for (tab, text) in [
+                        (SettingsTab::General, "General"),
+                        (SettingsTab::System, "System"),
+                        (SettingsTab::Metrics, "Metrics"),
+                        (SettingsTab::Thresholds, "Thresholds"),
+                        (SettingsTab::Profiles, "Profiles"),
+                        (SettingsTab::Style, "Style"),
+                    ] {
+                        let active = self.settings_tab == tab;
+                        let btn = egui::Button::new(
+                            RichText::new(text)
+                                .font(theme::heading(13.))
+                                .color(if active { theme::PINK } else { theme::MUTED }),
+                        )
+                        .fill(if active {
+                            Color32::from_rgb(65, 42, 58)
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(15);
+                        if ui.add_sized([width.max(1.), 29.], btn).clicked() {
+                            self.settings_tab = tab;
+                        }
+                    }
+                });
+            });
+        let top = ui.cursor().top();
+        let scroll = egui::ScrollArea::vertical()
+            .id_salt(self.settings_tab as u8)
+            .auto_shrink([false, true])
+            .max_height(
+                (ui.available_height() - if self.status_msg.is_some() { 22. } else { 0. }).max(1.),
+            )
             .show(ui, |ui| match self.settings_tab {
                 SettingsTab::General => {
-                    let mut interval = self.config.update_interval_ms;
-                    ui.horizontal(|ui| {
-                        ui.label("Update interval (ms):");
-                        if ui
-                            .add(egui::Slider::new(&mut interval, 500..=10_000).step_by(250.0))
-                            .changed()
-                        {
-                            self.config.update_interval_ms = interval;
+                    card(ui, "Desktop", theme::CHART[0], |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Position");
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.config.ui_mode,
+                                    UiMode::DynamicIsland,
+                                    "Top center",
+                                )
+                                .changed();
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.config.ui_mode,
+                                    UiMode::Floating,
+                                    "Floating",
+                                )
+                                .changed();
+                        });
+                        if toggle(
+                            ui,
+                            &mut self.config.widget_mode,
+                            if cfg!(windows) {
+                                "Widget mode · hide from taskbar after restart"
+                            } else {
+                                "Widget mode · hide from taskbar and Alt+Tab"
+                            },
+                        ) {
                             changed = true;
+                            self.level_pending = true;
                         }
-                    });
-
-                    ui.horizontal(|ui| {
-                        ui.label("Memory unit:");
-                        if ui
-                            .radio_value(
-                                &mut self.config.memory_unit,
-                                MemoryUnit::GiB,
-                                "GiB (1024)",
-                            )
-                            .changed()
-                        {
+                        if toggle(ui, &mut self.config.always_on_top, "Always on top") {
                             changed = true;
+                            self.level_pending = true;
                         }
-                        if ui
-                            .radio_value(&mut self.config.memory_unit, MemoryUnit::GB, "GB (1000)")
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                    });
-
-                    changed |= ui
-                        .checkbox(
-                            &mut self.config.merge_family_metrics,
-                            "Merge family metrics (e.g. CPU: 24% · 3.2GHz · 55°C)",
-                        )
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut self.config.enable_threshold_colors,
-                            "Enable warning/critical threshold colors",
-                        )
-                        .changed();
-                    changed |= ui
-                        .checkbox(
-                            &mut self.config.allow_wake_suspended_gpu,
-                            "Allow waking suspended NVIDIA dGPU (uses more battery)",
-                        )
-                        .changed();
-
-                    ui.separator();
-                    ui.label("Living Notch");
-                    ui.horizontal(|ui| {
-                        changed |= ui
-                            .radio_value(
-                                &mut self.config.ui_mode,
-                                UiMode::DynamicIsland,
-                                "Dynamic Island",
-                            )
-                            .changed();
-                        changed |= ui
-                            .radio_value(&mut self.config.ui_mode, UiMode::Floating, "Floating")
-                            .changed();
-                    });
-                    changed |= ui
-                        .checkbox(&mut self.config.show_mascot, "Show Momo")
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut self.config.hover_to_expand, "Hover to expand")
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut self.config.show_clock, "Show clock")
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut self.config.compact_music, "Music in compact pill")
-                        .changed();
-                    #[cfg(windows)]
-                    {
-                        changed |= ui
-                            .checkbox(
-                                &mut self.config.auto_hide_fullscreen,
-                                "Hide over fullscreen apps",
-                            )
-                            .changed();
-                    }
-                    if ui
-                        .checkbox(&mut self.config.always_on_top, "Always on top")
-                        .changed()
-                    {
-                        changed = true;
-                        self.level_pending = true;
-                        ctx.request_repaint();
-                    }
-
-                    changed |= ui
-                        .checkbox(&mut self.config.speech_bubbles, "Speech bubbles")
-                        .changed();
-                    match &self.login {
-                        Ok(current) => {
-                            let mut on = *current;
-                            if ui.checkbox(&mut on, "Start Momo at login").changed() {
-                                self.status_msg = crate::startup::set(on)
-                                    .err()
-                                    .map(|e| format!("Startup: {e}"));
-                                self.login = crate::startup::enabled();
+                        match &self.login {
+                            Ok(current) => {
+                                let mut on = *current;
+                                if toggle(ui, &mut on, "Start Momo at login") {
+                                    self.status_msg = crate::startup::set(on)
+                                        .err()
+                                        .map(|e| format!("Startup: {e}"));
+                                    self.login = crate::startup::enabled();
+                                }
+                            }
+                            Err(e) => {
+                                ui.small(format!("Startup: {e}"));
                             }
                         }
-                        Err(e) => {
-                            ui.small(format!("Startup: {e}"));
+                        {
+                            changed |= toggle(
+                                ui,
+                                &mut self.config.auto_hide_fullscreen,
+                                "Hide over fullscreen apps",
+                            );
                         }
-                    }
+                    });
+                    card(ui, "Notifications", theme::PINK, |ui| {
+                        changed |= toggle(
+                            ui,
+                            &mut self.config.show_notifications,
+                            "Show desktop notifications",
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(
+                                    self.feed
+                                        .as_ref()
+                                        .map_or("Off · message text stays hidden", |f| f.status),
+                                )
+                                .size(12.)
+                                .color(theme::MUTED),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("Preview").clicked() {
+                                        self.set_view(ctx, ViewMode::Compact);
+                                        self.banner.push("Momo preview", ctx.input(|i| i.time));
+                                    }
+                                },
+                            );
+                        });
+                    });
+                    card(ui, "Living Notch", theme::CHART[2], |ui| {
+                        changed |= toggle(ui, &mut self.config.show_mascot, "Show Momo");
+                        changed |= toggle(ui, &mut self.config.hover_to_expand, "Hover to expand");
+                        changed |= toggle(ui, &mut self.config.show_clock, "Show clock");
+                        changed |=
+                            toggle(ui, &mut self.config.compact_music, "Music in compact pill");
+                        if self.config.persona == Persona::Cute {
+                            changed |=
+                                toggle(ui, &mut self.config.speech_bubbles, "Speech bubbles");
+                        }
+                    });
+                }
+                SettingsTab::Style => {
+                    card(ui, "Persona", theme::CHART[0], |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.;
+                            let width = ((ui.available_width() - 16.) / 3.).max(1.);
+                            let preview = crate::animation::Face::default();
+                            for (kind, name, color) in [
+                                (Persona::Cute, "Cute", theme::PINK),
+                                (Persona::Cool, "Cool", theme::CHART[0]),
+                                (Persona::Minimal, "Minimal", theme::CHART[2]),
+                            ] {
+                                let (rect, response) = ui.allocate_exact_size(
+                                    Vec2::new(width, 96.),
+                                    egui::Sense::click(),
+                                );
+                                if response.clicked() && self.config.persona != kind {
+                                    self.config.persona = kind;
+                                    changed = true;
+                                }
+                                let selected = self.config.persona == kind;
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::WidgetType::RadioButton,
+                                        true,
+                                        selected,
+                                        name,
+                                    )
+                                });
+                                let p = ui.painter();
+                                let highlight = response.hovered() || response.has_focus();
+                                p.rect_filled(
+                                    rect,
+                                    12,
+                                    if selected {
+                                        theme::BG.lerp_to_gamma(color, 0.12)
+                                    } else {
+                                        theme::BG
+                                    },
+                                );
+                                if selected || highlight {
+                                    p.rect_stroke(
+                                        rect,
+                                        12,
+                                        Stroke::new(if selected { 1.5_f32 } else { 0.8 }, color),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                if selected {
+                                    p.circle_filled(
+                                        rect.right_top() + Vec2::new(-12., 12.),
+                                        3.,
+                                        color,
+                                    );
+                                }
+                                crate::persona::paint(
+                                    p,
+                                    rect.center() - Vec2::new(0., 13.),
+                                    46.,
+                                    kind,
+                                    Mood::Chill,
+                                    &preview,
+                                    None,
+                                    0.,
+                                );
+                                p.text(
+                                    rect.center() + Vec2::new(0., 25.),
+                                    egui::Align2::CENTER_CENTER,
+                                    name,
+                                    theme::heading(14.),
+                                    if selected { color } else { theme::TEXT },
+                                );
+                            }
+                        });
+                        ui.add_space(5.);
+                        ui.label(
+                            RichText::new(if !self.config.show_mascot {
+                                "Show Momo is off. Your choice is saved for later."
+                            } else {
+                                match self.config.persona {
+                                    Persona::Cute => {
+                                        "Playful expressions, pets and optional speech bubbles."
+                                    }
+                                    Persona::Cool => {
+                                        "Reactive visor with status lights. No hearts or chatter."
+                                    }
+                                    Persona::Minimal => {
+                                        "A quiet status indicator. No idle animation or chatter."
+                                    }
+                                }
+                            })
+                            .size(12.)
+                            .color(theme::MUTED),
+                        );
+                        changed |= toggle(ui, &mut self.config.show_mascot, "Show Momo");
+                    });
+                }
+                SettingsTab::System => {
+                    card(ui, "Sensor polling", theme::CHART[0], |ui| {
+                        changed |= toggle(
+                            ui,
+                            &mut self.config.battery_saver,
+                            "Battery saver (rendering only)",
+                        );
+                        let mut interval = self.config.update_interval_ms;
+                        ui.horizontal(|ui| {
+                            ui.label("Update interval (ms):");
+                            if ui
+                                .add(egui::Slider::new(&mut interval, 500..=10_000).step_by(250.0))
+                                .changed()
+                            {
+                                self.config.update_interval_ms = interval;
+                                changed = true;
+                            }
+                        });
+
+                        ui.horizontal(|ui| {
+                            ui.label("Memory unit:");
+                            if ui
+                                .radio_value(
+                                    &mut self.config.memory_unit,
+                                    MemoryUnit::GiB,
+                                    "GiB (1024)",
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            if ui
+                                .radio_value(
+                                    &mut self.config.memory_unit,
+                                    MemoryUnit::GB,
+                                    "GB (1000)",
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+
+                        changed |= ui
+                            .checkbox(
+                                &mut self.config.merge_family_metrics,
+                                "Merge family metrics (e.g. CPU: 24% · 3.2GHz · 55°C)",
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut self.config.enable_threshold_colors,
+                                "Enable warning/critical threshold colors",
+                            )
+                            .changed();
+                        changed |= ui
+                            .checkbox(
+                                &mut self.config.allow_wake_suspended_gpu,
+                                "Allow waking suspended NVIDIA dGPU (uses more battery)",
+                            )
+                            .changed();
+                    });
                     ui.add_space(10.0);
                     ui.label(
                         RichText::new(format!(
@@ -1266,18 +1613,18 @@ impl MomoApp {
                             continue;
                         };
                         let g = self.config.groups.entry(gid.clone()).or_default();
-                        ui.group(|ui| {
+                        card(ui, "", theme::PINK, |ui| {
                             ui.horizontal(|ui| {
                                 changed |= ui.checkbox(&mut g.enabled, *title).changed();
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("↓").clicked()
+                                        if ui.small_button("Down").clicked()
                                             && idx + 1 < order_snapshot.len()
                                         {
                                             move_op = Some((idx, 1));
                                         }
-                                        if ui.small_button("↑").clicked() && idx > 0 {
+                                        if ui.small_button("Up").clicked() && idx > 0 {
                                             move_op = Some((idx, -1));
                                         }
                                         egui::ComboBox::from_id_salt(format!("vis_{}", gid))
@@ -1329,74 +1676,107 @@ impl MomoApp {
                     }
                 }
                 SettingsTab::Thresholds => {
-                    let th = &mut self.config.thresholds;
-                    ui.heading("CPU / RAM / GPU / Disk");
-                    changed |= ui
-                        .add(egui::Slider::new(&mut th.cpu_warn, 10.0..=100.0).text("CPU warn %"))
-                        .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(&mut th.cpu_crit, 10.0..=100.0).text("CPU crit %"))
-                        .changed();
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut th.temp_warn, 20.0..=110.0)
-                                .text("CPU temp warn °C"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut th.temp_crit, 20.0..=110.0)
-                                .text("CPU temp crit °C"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(&mut th.ram_warn, 10.0..=100.0).text("RAM warn %"))
-                        .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(&mut th.ram_crit, 10.0..=100.0).text("RAM crit %"))
-                        .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(&mut th.gpu_warn, 10.0..=100.0).text("GPU warn %"))
-                        .changed();
-                    changed |= ui
-                        .add(egui::Slider::new(&mut th.gpu_crit, 10.0..=100.0).text("GPU crit %"))
-                        .changed();
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut th.gpu_temp_warn, 20.0..=110.0)
-                                .text("GPU temp warn °C"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut th.gpu_temp_crit, 20.0..=110.0)
-                                .text("GPU temp crit °C"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut th.bat_low_warn, 1.0..=100.0)
-                                .text("Battery low warn %"),
-                        )
-                        .changed();
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut th.bat_low_crit, 1.0..=100.0)
-                                .text("Battery low crit %"),
-                        )
-                        .changed();
+                    card(ui, "Warning and critical levels", theme::CHART[3], |ui| {
+                        let th = &mut self.config.thresholds;
+                        ui.heading("CPU / RAM / GPU / Battery");
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut th.cpu_warn, 10.0..=100.0)
+                                    .text("CPU warn %"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut th.cpu_crit, 10.0..=100.0)
+                                    .text("CPU crit %"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut th.temp_warn, 20.0..=110.0)
+                                    .text("CPU temp warn °C"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut th.temp_crit, 20.0..=110.0)
+                                    .text("CPU temp crit °C"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut th.ram_warn, 10.0..=100.0)
+                                    .text("RAM warn %"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut th.ram_crit, 10.0..=100.0)
+                                    .text("RAM crit %"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut th.gpu_warn, 10.0..=100.0)
+                                    .text("GPU warn %"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut th.gpu_crit, 10.0..=100.0)
+                                    .text("GPU crit %"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut th.gpu_temp_warn, 20.0..=110.0)
+                                    .text("GPU temp warn °C"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut th.gpu_temp_crit, 20.0..=110.0)
+                                    .text("GPU temp crit °C"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut th.bat_low_warn, 1.0..=100.0)
+                                    .text("Battery low warn %"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut th.bat_low_crit, 1.0..=100.0)
+                                    .text("Battery low crit %"),
+                            )
+                            .changed();
+                    })
                 }
-                SettingsTab::Profiles => {
+                SettingsTab::Profiles => card(ui, "Saved profiles", theme::CHART[1], |ui| {
                     let mut activate_id: Option<String> = None;
                     for p in &self.profiles.profiles {
                         ui.horizontal(|ui| {
                             let active = p.id == self.profiles.active_id;
-                            let txt = if active {
-                                format!("● {}", p.name)
-                            } else {
-                                format!("○ {}", p.name)
-                            };
-                            ui.label(RichText::new(txt).strong());
+                            let (dot, _) =
+                                ui.allocate_exact_size(Vec2::splat(12.), egui::Sense::hover());
+                            ui.painter().circle_filled(
+                                dot.center(),
+                                4.,
+                                if active {
+                                    theme::PINK
+                                } else {
+                                    Color32::from_gray(82)
+                                },
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&p.name)
+                                        .font(theme::heading(14.))
+                                        .color(if active { theme::PINK } else { theme::TEXT }),
+                                )
+                                .truncate(),
+                            );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -1419,11 +1799,21 @@ impl MomoApp {
                             self.save_current_as_profile(name);
                         }
                     });
-                }
+                }),
             });
 
         if changed {
             self.apply_and_save_config();
+        }
+        if self.view == ViewMode::Settings && self.motion.phase >= 0.99 {
+            let height =
+                (top + scroll.content_size.y + if self.status_msg.is_some() { 37. } else { 15. })
+                    .ceil()
+                    .clamp(240., 620.);
+            if self.settings_height != height {
+                self.settings_height = height;
+                ctx.request_repaint();
+            }
         }
         if let Some(msg) = &self.status_msg {
             ui.label(RichText::new(msg).size(11.0).color(Color32::LIGHT_GREEN));
@@ -1438,14 +1828,13 @@ impl eframe::App for MomoApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_tray(ctx);
-        if self.visible
-            && (self.view == ViewMode::Popup
-                || (self.view == ViewMode::Compact && self.config.compact_music))
-        {
-            self.media
-                .get_or_insert_with(|| crate::media::Media::start(ctx.clone()));
+        if self.visible && self.config.show_notifications {
+            self.feed
+                .get_or_insert_with(|| crate::notices::Feed::start(ctx));
         } else {
-            self.media = None;
+            if self.feed.take().is_some() || !self.visible {
+                self.banner.clear();
+            }
         }
         if self.hide_after_init {
             self.frames_rendered += 1;
@@ -1457,26 +1846,25 @@ impl eframe::App for MomoApp {
             }
             return;
         }
-        #[cfg(windows)]
-        self.watch.store(
-            self.visible
-                && self.config.auto_hide_fullscreen
-                && self.config.ui_mode == UiMode::DynamicIsland,
-            Ordering::Release,
-        );
+        let start_media = || crate::media::Media::start(ctx.clone());
         if !self.visible {
+            update_media(&mut self.media, false, false, start_media);
             return;
         }
         #[cfg(target_os = "linux")]
         if self
             .above_watch
             .as_ref()
-            .is_some_and(platform::AboveWatch::lost)
+            .is_some_and(|w| w.lost(self.config.widget_mode))
             && self.config.always_on_top
         {
             self.level_pending = true;
         }
         if std::mem::take(&mut self.level_pending) {
+            #[cfg(target_os = "linux")]
+            if let Some(w) = &self.above_watch {
+                w.widget(self.config.widget_mode);
+            }
             let level = if self.config.always_on_top {
                 egui::WindowLevel::AlwaysOnTop
             } else {
@@ -1494,6 +1882,79 @@ impl eframe::App for MomoApp {
                 i.key_pressed(egui::Key::Escape),
             )
         });
+        let scale = ctx.pixels_per_point();
+        if now >= self.next_screen || self.scale != scale {
+            self.scale = scale;
+            self.screen = platform::primary(scale);
+            self.next_screen = now + 5.;
+            self.position = None;
+        }
+        let was_covered = self.covered;
+        let enabled = self.config.auto_hide_fullscreen;
+        if !enabled {
+            self.covered = false;
+            self.next_cover = 0.;
+        } else if now >= self.next_cover {
+            self.next_cover = now + 0.25;
+            #[cfg(windows)]
+            {
+                self.covered = platform::covered(self.hwnd);
+            }
+            #[cfg(target_os = "linux")]
+            {
+                self.covered = self.plasma.covers(self.screen)
+                    || self
+                        .above_watch
+                        .as_ref()
+                        .and_then(|w| w.fullscreen(self.screen, self.scale))
+                        .unwrap_or(false);
+            }
+        }
+        if enabled {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        if self.covered && self.view != ViewMode::Compact {
+            self.set_view(ctx, ViewMode::Compact);
+        }
+        if let Some(feed) = &mut self.feed {
+            let eligible = banner_eligible(self.view, self.covered, &self.charge, now);
+            feed.poll(&mut self.banner, now, eligible);
+        }
+        let hide = platform::suppress(enabled, self.covered, self.banner.active(now));
+        #[cfg(target_os = "linux")]
+        if let Some(w) = &self.above_watch {
+            // Keep the empty shape between banners; remap back only on fullscreen exit.
+            let layer = self.covered && (!hide || self.banner_layer);
+            if layer != self.banner_layer && w.banner_layer(layer).is_some() {
+                self.banner_layer = layer;
+                self.position = None;
+                self.level_pending = true;
+            }
+        }
+        // Never let a transient alert intercept clicks intended for a game.
+        if was_covered != self.covered || hide != self.suppressed {
+            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(self.covered));
+        }
+        if hide != self.suppressed {
+            self.suppressed = hide;
+
+            #[cfg(target_os = "linux")]
+            if let Some(w) = &self.above_watch {
+                w.mask(hide);
+            }
+            if !hide {
+                self.level_pending = true;
+            }
+            ctx.request_repaint();
+        }
+        // Leave the event loop alive to receive banners without mapping or focusing a new window.
+        let wants_media = self.view == ViewMode::Popup
+            || (self.view == ViewMode::Compact && self.config.compact_music);
+        update_media(&mut self.media, !hide, wants_media, start_media);
+        if hide {
+            self.hover_since = None;
+            return;
+        }
         let dt = (now - self.previous_frame.replace(now).unwrap_or(now)).clamp(0., 0.08) as f32;
         self.collect(now);
         self.mix = smooth((now - self.sample_at) as f32 / 0.32);
@@ -1511,6 +1972,8 @@ impl eframe::App for MomoApp {
             self.set_view(ctx, ViewMode::Compact);
         } else if self.view == ViewMode::Compact
             && hover
+            && !self.covered
+            && !self.banner.active(now)
             && self.config.hover_to_expand
             && !self.hover_blocked
             && !ctx.input(|i| i.pointer.any_down())
@@ -1520,7 +1983,9 @@ impl eframe::App for MomoApp {
         }
         self.focused = focus;
         let bat = &self.raw.battery;
-        let pop = !self.history.0.is_empty()
+        let pop = !self.covered
+            && !self.banner.active(now)
+            && !self.history.0.is_empty()
             && self.charge.update(
                 bat.present && bat.status.eq_ignore_ascii_case("Charging"),
                 now,
@@ -1533,29 +1998,25 @@ impl eframe::App for MomoApp {
         }
         let night = self.clock.get(..2).is_some_and(|h| h < "05" || h == "23");
         let compact = self.view == ViewMode::Compact;
+        let animate_face = self.config.show_mascot && self.config.persona != Persona::Minimal;
+        let cute = animate_face && self.config.persona == Persona::Cute;
         let resting = compact
-            && self.config.show_mascot
+            && animate_face
             && !hover
             && self.idle.check(
                 now,
                 #[cfg(target_os = "linux")]
                 self.above_watch.as_ref(),
             );
-        let pet = self.companion.happy(now);
-        let greeting = compact && self.hover_since.is_some_and(|t| now - t < 0.65);
+        let pet = cute && self.companion.happy(now);
+        let greeting = animate_face && compact && self.hover_since.is_some_and(|t| now - t < 0.65);
         let mood = crate::companion::resolve(base, resting, music.is_some(), pop, pet || greeting);
+        self.face_mood = mood;
         let mut bubble = None;
-        if compact && self.config.show_mascot && self.config.speech_bubbles {
+        if compact && cute && self.config.speech_bubbles {
             let signal = if mood == Mood::Happy { base } else { mood };
             self.companion.observe(now, signal, music.is_some(), night);
             bubble = self.companion.bubble(now);
-        }
-        let scale = ctx.pixels_per_point();
-        if now >= self.next_screen || self.scale != scale {
-            self.scale = scale;
-            self.screen = platform::primary(scale);
-            self.next_screen = now + 5.;
-            self.position = None;
         }
         let screen = self.screen.unwrap_or_else(|| {
             egui::Rect::from_min_size(
@@ -1595,6 +2056,11 @@ impl eframe::App for MomoApp {
                 + if i == 0 { 0. } else { 16. };
         }
         let pill = ((width / 4.).ceil() * 4.).max(if music.is_some() { 300. } else { 150. });
+
+        let notice = compact && !pop && self.banner.active(now);
+        if notice {
+            bubble = None;
+        }
         let baseline = if pop { pill.max(230.) + 64. } else { pill };
         let extra = bubble.map_or(0., |(text, alpha)| {
             (theme::measure(ctx, text, theme::heading(12.)).x + 26.) * alpha
@@ -1603,6 +2069,7 @@ impl eframe::App for MomoApp {
             bubble = None;
         }
         let target = match self.view {
+            ViewMode::Compact if notice => Vec2::new((pill + 54.).clamp(320., 490.), 64.),
             ViewMode::Compact => Vec2::new(
                 baseline + if bubble.is_some() { extra } else { 0. },
                 if pop { 54. } else { 44. },
@@ -1611,7 +2078,7 @@ impl eframe::App for MomoApp {
                 let limit = (screen.height() * 0.8).clamp(494., 680.);
                 Vec2::new(482., self.page_heights[self.music_page as usize].min(limit))
             }
-            ViewMode::Settings => Vec2::new(520., 548.),
+            ViewMode::Settings => Vec2::new(520., self.settings_height),
         }
         .min(screen.size() - Vec2::splat(16.));
         let (pointer, down) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.primary_down()));
@@ -1626,7 +2093,7 @@ impl eframe::App for MomoApp {
             || self.motion.phase != if compact { 0. } else { 1. }
             || self.motion.press.x.abs() > 0.002;
         let origin = Pos2::new(30. + 10. * self.motion.phase, 22. + 12. * self.motion.phase);
-        if self.config.show_mascot {
+        if animate_face {
             self.motion.face.dancing = music.is_some();
             self.motion.face.night = night;
             self.motion
@@ -1669,7 +2136,11 @@ impl eframe::App for MomoApp {
             .unwrap_or(target_color)
             .lerp_to_gamma(target_color, 1. - (-dt * 16.).exp());
         self.motion.accent = Some(accent);
-        let amount = (strength * pulse + 0.28 * self.motion.press.x).clamp(0., 1.);
+        let amount = if self.view == ViewMode::Settings {
+            0.
+        } else {
+            (strength * pulse + 0.28 * self.motion.press.x).clamp(0., 1.)
+        };
         let stroke = Stroke::new(
             1. + amount,
             Color32::from_gray(51).lerp_to_gamma(accent, amount),
@@ -1706,7 +2177,7 @@ impl eframe::App for MomoApp {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             ui.set_clip_rect(ui.clip_rect().intersect(ctx.screen_rect().shrink(3.)));
             if show_bar {
-                self.compact(ctx, ui, pop, bubble, baseline);
+                self.compact(ctx, ui, pop, bubble, baseline, notice);
             } else {
                 if compact {
                     ui.disable();
@@ -1720,18 +2191,20 @@ impl eframe::App for MomoApp {
                 }
             }
         });
-        let ms = if moving || hover || pet || bubble.is_some() {
-            16
-        } else if self.mix < 1.
-            || pop
-            || alert.is_some()
-            || (self.config.show_mascot && self.motion.face.active)
-        {
-            33
-        } else if self.config.show_mascot {
-            58
+        let ms = crate::animation::frame_ms(
+            moving || hover || pet || bubble.is_some(),
+            self.mix < 1.
+                || pop
+                || notice
+                || alert.is_some()
+                || (animate_face && self.motion.face.active),
+            animate_face,
+            self.config.battery_saver,
+        );
+        let ms = if animate_face {
+            self.motion.face.wake_ms(now, ms)
         } else {
-            1000
+            ms
         };
         ctx.request_repaint_after(Duration::from_millis(ms));
     }

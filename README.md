@@ -64,16 +64,25 @@ cargo build --release --workspace
 
 ## Momo Living Notch
 
-`momo-app` now opens as a black pill centered seven logical pixels below the top of the primary screen. The Windows taskbar overlay has been removed. Click the readings or song to expand the pill; click the face, mood title or minus button to collapse. Escape closes the card too. **Pin open** keeps the card expanded when focus moves elsewhere. **Settings → General → Always on top** keeps both the pill and card above normal windows by default. The choice survives restarts. On X11/XWayland, Momo restores a lost keep-above hint without requesting keyboard focus. Exclusive fullscreen windows and compositor policies may still take precedence. Right-click the pill for Settings.
+`momo-app` now opens as a black pill centered seven logical pixels below the top of the primary screen. The Windows taskbar overlay has been removed. Click the readings or song to expand the pill; click the face, mood title or minus button to collapse. Escape closes the card too. **Pin open** keeps the card expanded when focus moves elsewhere. **Settings → General → Always on top** keeps both the pill and card above normal windows by default. The choice survives restarts. On X11/XWayland, Momo restores a lost keep-above hint without requesting keyboard focus. Exclusive fullscreen windows and compositor policies may still take precedence. Right-click the pill for Settings. General controls the notch, desktop integration and previews; System contains polling and memory settings. Metrics, Thresholds and Profiles retain their own tabs. Each panel sizes to its contents and scrolls on smaller displays.
+
+- **Widget mode** is on by default. Momo requests no taskbar or pager entry on X11/XWayland and asks KDE KWin to exclude it from Alt+Tab. Other switchers may ignore these hints. Windows uses a tool window; restart Momo after changing this option on Windows. A native Wayland compositor or custom dock may require its own window rule. This does not remove the launcher or unpin existing shortcuts. Use the tray menu to show/hide Momo or open Settings. To exit, right-click the island, select **Quit Momo**, then **Confirm quit**. The tray has no Quit item. Linux needs a StatusNotifier host for tray access.
+- **Show desktop notifications** is off by default, independent of mascot speech and charging. Preview works without connecting to notification services. With the option enabled, new notifications briefly expand the compact pill for 3.5 seconds. Outside fullscreen, click to dismiss only the Momo banner. Bursts share a counter. Alerts do not open a hidden window or interrupt Settings, the expanded card or a charging pop.
+- **Privacy and compatibility:** Linux requests a filtered session-bus monitor for freedesktop Notify calls. The bus delivers the call including its payload; Momo reads only the app-name argument. Native notification suppression (including Do Not Disturb) may not suppress these calls. Windows requests UserNotificationListener access and displays a generic Windows label, not message text. The portable EXE may lack the required package identity or capability; check the status under Notifications. No bypass is attempted. Momo does not save notification history, replace the notification daemon, or dismiss native notifications.
 
 - By default the pill shows one reading from each of the first three available panel groups, usually CPU, RAM and temperature. Star individual sensors in the accordion to show those instead. Unstar them to restore the summary.
 - The card plots CPU, RAM, peak GPU utilization and combined network throughput over the last minute. It keeps at most one sample per second, using the configured sensor interval (not the animation frame rate). The network bar is relative to the recent peak; missing samples are not interpolated as zero. Use **Rescan**, **Monitor** or the profile selector without leaving the card.
 - The pill compresses on press, then springs open. Width and height settle separately. The header, charts and sensor rows appear in sequence. Numeric transitions and scrolling plots are visual only: alerts use the unmodified telemetry. Rendering speeds up during interaction and slows down at rest without changing the configured polling interval.
+- **Settings → Style**: choose **Cute** (original face, petting and optional speech), **Cool** (reactive visor without hearts or chatter), or **Minimal** (a status indicator without idle character animation). Click the Cool or Minimal icon to expand. The choice applies immediately and is saved as `persona`. Old configs default to Cute. Turning off Show Momo hides the icon without forgetting the selected style. Changing style leaves sensor thresholds, notification settings and polling alone.
 - **Pet Momo** by clicking its face in the compact pill. Hearts float up without opening the card. A click on the expanded face still collapses it. **Settings → General → Speech bubbles** toggles short contextual messages. Automatic remarks have a 60-second cooldown. Petting is an explicit interaction, not an automatic notification.
 - **Idle sleep**: when calm, in compact mode, and not playing detected media, Momo naps after 90 seconds of inactivity. Mouse or keyboard activity wakes it. Set `sleep_after_secs` to `0` to disable sleep, then restart. Momo reads idle duration or notifications only (Wayland `ext-idle-notify`, X11 Screen Saver, Windows last-input time). Unsupported desktops keep Momo awake.
+- **Smart alerts**: open System to see the strongest CPU, GPU or system temperature/load alert, its reading and its configured limit. Critical alerts win over warnings. When the trigger disappears, Last alert keeps the last reading visible for six seconds; missing data does not imply recovery. No extra desktop notifications or disk history.
+- **Battery saver** (Settings → System, off by default) slows background animation without changing sensor polling or thresholds. Direct interactions still use the fast refresh path.
+- **One island per session**: launching the app again with the same config directory and desktop session exits the second copy. The OS releases the lock on exit or crash. Leave the lock file in place.
+- **Config recovery**: if Momo cannot parse `config.json`, it starts with defaults. On the next save it preserves the original bytes in `config.json.corrupt` (numbered if needed) before replacing the config.
 - Nighttime (23:00–05:00 local) makes yawns more likely. Winks and sneezes join the idle gestures. Music adds a sideways sway to the head nod. Temperature and battery alerts take priority over decorative reactions.
 - Momo is drawn with vector shapes. Its gaze leads the head tilt, and idle gestures include occasional double blinks, ear flicks and yawns. It blinks, breathes, smiles on hover and follows the pointer inside the window. CPU load from 40% looks busy; configured CPU, GPU and temperature warnings take priority, with a pulsing amber or critical red border. Discharging below 20% makes Momo sleepy. A transition to charging shows a 2.5-second celebration; wattage appears only when the battery reports it, not as an estimate of the adapter rating.
-- In **Settings → General**, choose **Floating** to drag the pill or the card title. `--floating` starts in this mode; `--minimized` starts in the tray. Windows can hide the island over a foreground fullscreen app on the primary monitor.
+- In **Settings → General**, choose **Floating** to drag the pill or the card title. `--floating` starts in this mode; `--minimized` starts in the tray. **Hide over fullscreen apps** (General, on by default) hides Momo when the foreground game or video is fullscreen on the primary display. This is separate from manually hiding via the tray. With notifications enabled, a transient click-through banner can appear during fullscreen and then disappear. Momo returns when fullscreen ends. Manually hiding Momo stops its listener. Windows checks foreground bounds; X11 checks EWMH fullscreen state, and KDE Plasma also reports native Wayland windows through its window-management protocol when available. Native Wayland apps outside Plasma may not expose their fullscreen state. Exclusive games and compositor policies can prevent overlays.
 - Linux prefers X11 or XWayland for absolute placement. Desktop panels and tiling rules may adjust the requested position. On native Wayland the compositor controls placement and stacking; use its window rules if necessary. Tray actions require a StatusNotifier host.
 
 The standalone app reads these optional keys from the shared `config.json` (defaults shown). Older files, including those with `windows_taskbar_embed`, do not need conversion. The CLI and Plasma widget retain their existing sensor output formats.
@@ -82,14 +91,18 @@ The standalone app reads these optional keys from the shared `config.json` (defa
 {
   "ui_mode": "island",
   "show_mascot": true,
+  "persona": "cute",
   "hover_to_expand": false,
   "show_clock": true,
   "compact_music": true,
   "always_on_top": true,
+  "widget_mode": true,
+  "show_notifications": false,
   "show_lyrics": true,
   "lyrics_offset_ms": 0,
   "speech_bubbles": true,
   "sleep_after_secs": 90,
+  "battery_saver": false,
   "auto_hide_fullscreen": true
 }
 ```

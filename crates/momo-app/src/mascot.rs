@@ -28,29 +28,89 @@ impl Mood {
     }
 }
 
-pub fn classify(r: &RawSnapshot, c: &EngineConfig) -> Mood {
+#[derive(Copy, Debug, Clone, PartialEq)]
+pub struct Alert {
+    pub sensor: &'static str,
+    pub value: f64,
+    pub limit: f64,
+    pub unit: &'static str,
+    pub critical: bool,
+    pub gpu: Option<usize>,
+}
+
+/// Rank by severity, then relative excess. Equal scores keep the first sensor checked.
+pub fn alert(r: &RawSnapshot, c: &EngineConfig) -> Option<Alert> {
     let t = &c.thresholds;
-    let mut severity = 0;
-    let mut check = |v: Option<f64>, w: f64, h: f64| {
-        if let Some(v) = v {
-            severity = severity.max(if v >= h {
-                2
-            } else if v >= w {
-                1
-            } else {
-                0
-            });
+    let mut best = None;
+    let mut rank = None;
+    let mut check = |sensor, reading: Option<f64>, warn: f64, crit: f64, unit, gpu| {
+        let Some(value) = reading else { return };
+        let critical = value >= crit;
+        if critical || value >= warn {
+            let limit = if critical { crit } else { warn };
+            let excess = (value - limit) / limit.abs().max(f64::MIN_POSITIVE);
+            let score = Some((critical, excess));
+            if score > rank {
+                rank = score;
+                best = Some(Alert {
+                    sensor,
+                    value,
+                    limit,
+                    unit,
+                    critical,
+                    gpu,
+                });
+            }
         }
     };
-    check(Some(r.cpu.usage_pct), t.cpu_warn, t.cpu_crit);
-    check(r.cpu.temp_c, t.temp_warn, t.temp_crit);
-    check(r.temps.primary_c, t.system_warn, t.system_crit);
-    for g in &r.gpus {
-        check(g.temp_c, t.gpu_temp_warn, t.gpu_temp_crit);
-        check(g.usage_pct, t.gpu_warn, t.gpu_crit);
+    check(
+        "CPU load",
+        Some(r.cpu.usage_pct),
+        t.cpu_warn,
+        t.cpu_crit,
+        "%",
+        None,
+    );
+    check(
+        "CPU temp",
+        r.cpu.temp_c,
+        t.temp_warn,
+        t.temp_crit,
+        "°C",
+        None,
+    );
+    check(
+        "System temp",
+        r.temps.primary_c,
+        t.system_warn,
+        t.system_crit,
+        "°C",
+        None,
+    );
+    for (i, g) in r.gpus.iter().enumerate() {
+        check(
+            "GPU temp",
+            g.temp_c,
+            t.gpu_temp_warn,
+            t.gpu_temp_crit,
+            "°C",
+            Some(i),
+        );
+        check(
+            "GPU load",
+            g.usage_pct,
+            t.gpu_warn,
+            t.gpu_crit,
+            "%",
+            Some(i),
+        );
     }
-    if severity > 0 {
-        Mood::Hot(severity == 2)
+    best
+}
+
+pub fn classify(r: &RawSnapshot, c: &EngineConfig) -> Mood {
+    if let Some(trigger) = alert(r, c) {
+        Mood::Hot(trigger.critical)
     } else if r.battery.present
         && r.battery.status.eq_ignore_ascii_case("Discharging")
         && r.battery.capacity_pct < 20.
@@ -68,6 +128,10 @@ pub struct Charge {
     until: f64,
 }
 impl Charge {
+    pub fn active(&self, now: f64) -> bool {
+        now < self.until
+    }
+
     pub fn update(&mut self, charging: bool, now: f64) -> bool {
         if self.previous.replace(charging) == Some(false) && charging {
             self.until = now + 2.5;
@@ -75,7 +139,7 @@ impl Charge {
         if !charging {
             self.until = 0.;
         }
-        now < self.until
+        self.active(now)
     }
 }
 #[derive(Default)]
@@ -303,6 +367,75 @@ pub fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn alert_ignores_missing_readings_and_includes_exact_bounds() {
+        let mut r = RawSnapshot::default();
+        let c = EngineConfig::default();
+        r.gpus.push(Default::default());
+        assert_eq!(alert(&r, &c), None);
+        for (limit, critical) in [
+            (c.thresholds.cpu_warn, false),
+            (c.thresholds.cpu_crit, true),
+        ] {
+            r.cpu.usage_pct = limit;
+            assert_eq!(
+                alert(&r, &c),
+                Some(Alert {
+                    sensor: "CPU load",
+                    value: limit,
+                    limit,
+                    unit: "%",
+                    critical,
+                    gpu: None,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn alert_prioritizes_severity_then_relative_excess_then_first_sensor() {
+        let mut r = RawSnapshot::default();
+        let mut c = EngineConfig::default();
+        c.thresholds.cpu_warn = 80.;
+        c.thresholds.cpu_crit = 99.;
+        c.thresholds.temp_warn = 40.;
+        c.thresholds.temp_crit = 90.;
+        r.cpu.usage_pct = 90.;
+        r.cpu.temp_c = Some(46.);
+        assert_eq!(alert(&r, &c).unwrap().sensor, "CPU temp");
+        r.cpu.temp_c = Some(45.);
+        assert_eq!(alert(&r, &c).unwrap().sensor, "CPU load");
+        r.temps.primary_c = Some(c.thresholds.system_crit);
+        let hot = alert(&r, &c).unwrap();
+        assert_eq!(hot.sensor, "System temp");
+        assert!(hot.critical);
+    }
+
+    #[test]
+    fn alert_reports_zero_based_gpu_and_keeps_critical_over_warning() {
+        let mut r = RawSnapshot::default();
+        let c = EngineConfig::default();
+        r.gpus.push(Default::default());
+        r.gpus.push(Default::default());
+        let limit = c.thresholds.gpu_temp_crit;
+        r.gpus[1].temp_c = Some(limit);
+        r.gpus[1].usage_pct = Some(c.thresholds.gpu_warn);
+        assert_eq!(
+            alert(&r, &c),
+            Some(Alert {
+                sensor: "GPU temp",
+                value: limit,
+                limit,
+                unit: "°C",
+                critical: true,
+                gpu: Some(1),
+            })
+        );
+        r.gpus[0].usage_pct = Some(c.thresholds.gpu_crit + 1.);
+        let hot = alert(&r, &c).unwrap();
+        assert_eq!((hot.sensor, hot.gpu, hot.unit), ("GPU load", Some(0), "%"));
+    }
+
     #[test]
     fn moods_respect_thresholds() {
         let mut r = RawSnapshot::default();

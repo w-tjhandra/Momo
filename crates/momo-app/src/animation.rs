@@ -1,4 +1,26 @@
 //! Motion is presentation-only. All time values are monotonic seconds.
+pub fn frame_ms(interacting: bool, animating: bool, mascot: bool, saver: bool) -> u64 {
+    match (interacting, animating, mascot, saver) {
+        (true, ..) => 16,
+        (_, true, _, false) => 33,
+        (_, true, _, true) => 50,
+        (_, _, false, _) => 1000,
+        (_, _, _, true) => 250,
+        _ => 125,
+    }
+}
+
+#[test]
+fn phase9_idle_slows_without_throttling_input() {
+    let idle = frame_ms(false, false, true, false);
+    assert!(idle >= 100);
+    assert!(frame_ms(false, false, true, true) > idle);
+    assert_eq!(frame_ms(false, false, false, false), 1000);
+    for saver in [false, true] {
+        assert_eq!(frame_ms(true, true, true, saver), 16);
+        assert!(frame_ms(false, true, true, saver) <= 50);
+    }
+}
 #[derive(Default, Clone, Copy)]
 pub struct Spring {
     pub x: f32,
@@ -110,6 +132,15 @@ pub struct Face {
     pub active: bool,
 }
 impl Face {
+    pub fn wake_ms(&self, now: f64, delay: u64) -> u64 {
+        let until = self.next_blink.min(self.next_idle) - now;
+        if until > 0. {
+            delay.min((until * 1000.).ceil() as u64)
+        } else {
+            delay
+        }
+    }
+
     fn random(&mut self) -> f64 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
         self.seed as f64 / u32::MAX as f64
@@ -189,6 +220,16 @@ impl Face {
         self.active =
             changing || idle || self.next_blink - now < 0.09 || self.bounce.velocity.abs() > 0.1;
     }
+}
+
+#[test]
+fn phase9_saver_does_not_sleep_through_blink() {
+    let mut face = Face::default();
+    face.next_blink = 3.125;
+    face.next_idle = 8.;
+    face.tick(3., 0.05, None, Mood::Chill, false);
+    assert!(face.wake_ms(3., 250) <= 125);
+    assert_eq!(face.wake_ms(3., 16), 16);
 }
 
 pub fn reading(previous: Option<&str>, current: &str, mix: f32) -> String {

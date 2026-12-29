@@ -13,13 +13,39 @@ pub struct BatteryReading {
     pub health_pct: Option<f64>,
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn phase9_missing_battery_is_not_zero_charge() {
+    let mut topo = HardwareTopology::default();
+    let dir = std::env::temp_dir().join(format!("momo-bat-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    topo.batteries.push(crate::discovery::BatteryDeviceInfo {
+        path: dir.clone(),
+        name: "BAT0".into(),
+    });
+    assert!(!read_battery(&topo).present);
+    std::fs::write(dir.join("capacity"), "255").unwrap();
+    assert!(!read_battery(&topo).present);
+    std::fs::write(dir.join("capacity"), "0").unwrap();
+    assert!(read_battery(&topo).present);
+    std::fs::write(dir.join("present"), "0").unwrap();
+    assert!(!read_battery(&topo).present);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(target_os = "linux")]
 pub fn read_battery(topo: &HardwareTopology) -> BatteryReading {
-    let Some(bat) = topo.batteries.first() else {
+    let Some((bat, capacity)) = topo.batteries.iter().find_map(|bat| {
+        if read_u64(&bat.path.join("present")) == Some(0) {
+            return None;
+        }
+        let value = read_u64(&bat.path.join("capacity"))?;
+        (value <= 100).then_some((bat, value))
+    }) else {
         return BatteryReading::default();
     };
 
-    let capacity_pct = read_u64(&bat.path.join("capacity")).unwrap_or(0) as f64;
+    let capacity_pct = capacity as f64;
     let status = read_string(&bat.path.join("status")).unwrap_or_else(|| "Unknown".into());
 
     let power_w = read_u64(&bat.path.join("power_now"))
@@ -65,15 +91,11 @@ pub fn read_battery(_topo: &HardwareTopology) -> BatteryReading {
             return BatteryReading::default();
         }
         let no_battery = (sps.BatteryFlag & 128) != 0 || sps.BatteryFlag == 255;
-        if no_battery {
+        if no_battery || sps.BatteryLifePercent > 100 {
             return BatteryReading::default();
         }
 
-        let capacity_pct = if sps.BatteryLifePercent <= 100 {
-            sps.BatteryLifePercent as f64
-        } else {
-            0.0
-        };
+        let capacity_pct = sps.BatteryLifePercent as f64;
 
         let status = if (sps.BatteryFlag & 8) != 0 {
             "Charging"

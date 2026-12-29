@@ -106,11 +106,22 @@ const TITLE_TRAVEL: f32 = 32.;
 pub struct Title {
     current: Mood,
     previous: Mood,
+    load: bool,
+    previous_load: bool,
     changed: f64,
 }
+fn title_label(mood: Mood, load: bool) -> &'static str {
+    match (mood, load) {
+        (Mood::Hot(false), true) => "High load",
+        (Mood::Hot(true), true) => "Critical load",
+        _ => mood.label(),
+    }
+}
 impl Title {
-    pub fn update(&mut self, mood: Mood, now: f64) {
-        if mood != self.current {
+    pub fn update(&mut self, mood: Mood, now: f64, load: bool) {
+        if mood != self.current || load != self.load {
+            self.previous_load = self.load;
+            self.load = load;
             self.previous = self.current;
             self.current = mood;
             self.changed = now;
@@ -131,7 +142,7 @@ impl Title {
             pen.text(
                 origin - vec2(0., TITLE_TRAVEL * p),
                 egui::Align2::LEFT_CENTER,
-                self.previous.label(),
+                title_label(self.previous, self.previous_load),
                 heading(18.),
                 tint.linear_multiply(1. - p),
             );
@@ -149,7 +160,7 @@ impl Title {
         pen.text(
             origin + vec2(0., TITLE_TRAVEL * (1. - p) - bounce),
             egui::Align2::LEFT_CENTER,
-            self.current.label(),
+            title_label(self.current, self.load),
             heading(18.),
             tint.linear_multiply(p * pulse),
         );
@@ -335,12 +346,18 @@ mod tests {
         }
     }
     #[test]
+    fn utilization_is_not_temperature() {
+        assert_eq!(title_label(Mood::Hot(false), true), "High load");
+        assert_eq!(title_label(Mood::Hot(true), true), "Critical load");
+        assert_eq!(title_label(Mood::Hot(true), false), "Too hot!");
+    }
+    #[test]
     fn transitions_do_not_restart_on_repaint() {
         let mut t = Title::default();
-        t.update(Mood::Busy, 1.);
-        t.update(Mood::Busy, 1.4);
+        t.update(Mood::Busy, 1., false);
+        t.update(Mood::Busy, 1.4, false);
         assert_eq!(t.progress(1.4), 1.);
-        t.update(Mood::Hot(false), 2.);
+        t.update(Mood::Hot(false), 2., false);
         assert_eq!(t.previous, Mood::Busy);
         assert_eq!(t.progress(2.), 0.);
         assert!(t.progress(2.12) > 0.);

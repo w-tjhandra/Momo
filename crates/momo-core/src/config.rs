@@ -141,10 +141,30 @@ pub enum UiMode {
     Floating,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", from = "String")]
+pub enum Persona {
+    #[default]
+    Cute,
+    Cool,
+    Minimal,
+}
+
+impl From<String> for Persona {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "cool" => Self::Cool,
+            "minimal" => Self::Minimal,
+            _ => Self::Cute,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineConfig {
     pub update_interval_ms: u64,
+    pub battery_saver: bool,
     pub memory_unit: MemoryUnit,
     pub merge_family_metrics: bool,
     pub metric_order: Vec<String>,
@@ -159,10 +179,13 @@ pub struct EngineConfig {
     pub allow_wake_suspended_gpu: bool,
     pub ui_mode: UiMode,
     pub show_mascot: bool,
+    pub persona: Persona,
     pub hover_to_expand: bool,
     pub show_clock: bool,
     pub compact_music: bool,
     pub always_on_top: bool,
+    pub widget_mode: bool,
+    pub show_notifications: bool,
     pub show_lyrics: bool,
     pub lyrics_offset_ms: i32,
     pub speech_bubbles: bool,
@@ -276,6 +299,7 @@ impl Default for EngineConfig {
 
         Self {
             update_interval_ms: 2000,
+            battery_saver: false,
             memory_unit: MemoryUnit::GiB,
             merge_family_metrics: true,
             metric_order: vec![
@@ -301,10 +325,13 @@ impl Default for EngineConfig {
             allow_wake_suspended_gpu: false,
             ui_mode: UiMode::DynamicIsland,
             show_mascot: true,
+            persona: Persona::default(),
             hover_to_expand: false,
             show_clock: true,
             compact_music: true,
             always_on_top: true,
+            widget_mode: true,
+            show_notifications: false,
             show_lyrics: true,
             lyrics_offset_ms: 0,
             speech_bubbles: true,
@@ -461,6 +488,37 @@ pub fn load_config() -> EngineConfig {
     load_config_from(&config_path())
 }
 
+// Never truncate a previous backup or follow a pre-existing temporary symlink.
+fn write_sibling(path: &std::path::Path, suffix: &str, data: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::{ErrorKind, Write};
+    for index in 0..1000 {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        if index != 0 {
+            name.push(format!(".{index}"));
+        }
+        let target = PathBuf::from(name);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&target) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            result => result?,
+        };
+        if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(target);
+            return Err(e);
+        }
+        return Ok(target);
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
 pub fn save_config_to(path: &std::path::Path, cfg: &EngineConfig) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create config dir failed: {}", e))?;
@@ -468,15 +526,23 @@ pub fn save_config_to(path: &std::path::Path, cfg: &EngineConfig) -> Result<(), 
     let json =
         serde_json::to_string_pretty(cfg).map_err(|e| format!("serialize config failed: {}", e))?;
 
-    let tmp_path = path.with_extension("json.tmp");
-    if fs::write(&tmp_path, &json).is_ok() {
-        if fs::rename(&tmp_path, path).is_ok() {
-            return Ok(());
+    // Loads stay read-only. Preserve even non-UTF8 bytes before replacing bad data.
+    match fs::read(path) {
+        Ok(bytes) if serde_json::from_slice::<EngineConfig>(&bytes).is_err() => {
+            write_sibling(path, ".corrupt", &bytes)
+                .map_err(|e| format!("backup corrupt config failed: {e}"))?;
         }
-        let _ = fs::remove_file(&tmp_path);
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("read existing config failed: {e}"));
+        }
+        _ => {}
     }
-
-    fs::write(path, json).map_err(|e| format!("write config failed: {}", e))
+    let tmp_path = write_sibling(path, ".tmp", json.as_bytes())
+        .map_err(|e| format!("stage config failed: {e}"))?;
+    fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("replace config failed: {e}")
+    })
 }
 
 pub fn save_config(cfg: &EngineConfig) -> Result<(), String> {
@@ -486,6 +552,57 @@ pub fn save_config(cfg: &EngineConfig) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_persona_preserves_other_settings() {
+        let cfg: EngineConfig = serde_json::from_str(
+            r#"{"persona":"future","show_mascot":false,"update_interval_ms":750}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.persona, crate::Persona::Cute);
+        assert!(!cfg.show_mascot);
+        assert_eq!(cfg.update_interval_ms, 750);
+    }
+
+    #[test]
+    fn persona_roundtrips_with_mascot_hidden() {
+        for name in ["cute", "cool", "minimal"] {
+            let cfg: EngineConfig = serde_json::from_value(serde_json::json!({
+                "persona": name, "show_mascot": false
+            }))
+            .unwrap();
+            assert!(!cfg.show_mascot);
+            assert_eq!(serde_json::to_value(cfg).unwrap()["persona"], name);
+        }
+    }
+
+    #[test]
+    fn phase9_recovery_keeps_original_bytes_and_existing_backups() {
+        let dir = std::env::temp_dir().join(format!("momo-recovery-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.json");
+        let backup = dir.join("config.json.corrupt");
+        fs::write(&backup, b"older").unwrap();
+        fs::write(&path, b"{\xff").unwrap();
+        let defaults = load_config_from(&path);
+        assert_eq!(fs::read(&path).unwrap(), b"{\xff");
+        save_config_to(&path, &defaults).unwrap();
+        assert_eq!(fs::read(backup).unwrap(), b"older");
+        assert_eq!(
+            fs::read(dir.join("config.json.corrupt.1")).unwrap(),
+            b"{\xff"
+        );
+        serde_json::from_slice::<EngineConfig>(&fs::read(path).unwrap()).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn phase9_saver_roundtrips_without_changing_polling() {
+        let cfg: EngineConfig =
+            serde_json::from_str(r#"{"battery_saver":true,"update_interval_ms":750}"#).unwrap();
+        assert_eq!(cfg.clamped_interval_ms(), 750);
+        assert_eq!(serde_json::to_value(cfg).unwrap()["battery_saver"], true);
+    }
 
     #[test]
     fn test_on_demand_gating() {
@@ -544,10 +661,13 @@ fn legacy_config_gets_island_defaults() {
             .unwrap();
     let j = serde_json::to_value(&c).unwrap();
     assert_eq!(j["ui_mode"], "island");
+    assert_eq!(j["persona"], "cute");
     assert_eq!(j["show_mascot"], true);
     assert_eq!(j["show_clock"], true);
     assert_eq!(j["compact_music"], true);
     assert_eq!(j["always_on_top"], true);
+    assert_eq!(j["widget_mode"], true);
+    assert_eq!(j["show_notifications"], false);
     assert_eq!(j["show_lyrics"], true);
     assert_eq!(j["lyrics_offset_ms"], 0);
     assert_eq!(j["speech_bubbles"], true);

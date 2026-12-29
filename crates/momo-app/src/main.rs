@@ -7,8 +7,12 @@ mod animation;
 mod app;
 mod companion;
 mod idle;
+mod insight;
+mod instance;
 mod mascot;
 mod media;
+mod notices;
+mod persona;
 mod platform;
 mod startup;
 mod theme;
@@ -46,6 +50,17 @@ fn main() -> eframe::Result {
     let force_floating = args.iter().any(|a| a == "--floating");
     let decorated = args.iter().any(|a| a == "--decorated");
 
+    let _instance = match instance::claim() {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
+            eprintln!("Momo is already running in this session.");
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("Cannot lock Momo instance: {e}");
+            std::process::exit(1);
+        }
+    };
     let config = momo_core::load_config();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Momo")
@@ -53,7 +68,7 @@ fn main() -> eframe::Result {
         .with_min_inner_size([150.0, 34.0])
         .with_decorations(decorated)
         .with_transparent(true)
-        .with_taskbar(false)
+        .with_taskbar(!config.widget_mode)
         .with_resizable(false);
 
     if config.always_on_top {

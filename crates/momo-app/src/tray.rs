@@ -15,7 +15,6 @@ pub enum TrayCommand {
     ActivateProfile(String),
     #[cfg(target_os = "linux")]
     OpenSystemMonitor,
-    Quit,
 }
 
 pub struct TrayHandle {
@@ -65,12 +64,12 @@ impl ksni::Tray for LinuxTray {
 
         let mut items = vec![
             MenuItem::Standard(StandardItem {
-                label: "Show / Hide Bar".into(),
+                label: "Show / Hide Momo".into(),
                 activate: Box::new(|this: &mut Self| this.send(TrayCommand::ToggleWindow)),
                 ..Default::default()
             }),
             MenuItem::Standard(StandardItem {
-                label: "Toggle Popup".into(),
+                label: "Toggle Island Card".into(),
                 activate: Box::new(|this: &mut Self| this.send(TrayCommand::TogglePopup)),
                 ..Default::default()
             }),
@@ -110,12 +109,6 @@ impl ksni::Tray for LinuxTray {
             activate: Box::new(|this: &mut Self| this.send(TrayCommand::OpenSystemMonitor)),
             ..Default::default()
         }));
-        items.push(MenuItem::Standard(StandardItem {
-            label: "Quit".into(),
-            activate: Box::new(|this: &mut Self| this.send(TrayCommand::Quit)),
-            ..Default::default()
-        }));
-
         items
     }
 }
@@ -171,7 +164,7 @@ pub fn spawn_tray(
     profiles: Vec<(String, String)>,
     eframe_hwnd: Arc<AtomicIsize>,
 ) -> TrayHandle {
-    use crate::platform::{close_eframe_window, wake_eframe_window};
+    use crate::platform::wake_eframe_window;
     use std::collections::HashMap;
     use std::sync::atomic::Ordering;
     use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
@@ -180,12 +173,11 @@ pub fn spawn_tray(
     let (tx, rx) = mpsc::channel();
     let menu = Menu::new();
 
-    let item_toggle_win = MenuItem::new("Show / Hide Bar", true, None);
-    let item_toggle_popup = MenuItem::new("Toggle Popup", true, None);
+    let item_toggle_win = MenuItem::new("Show / Hide Momo", true, None);
+    let item_toggle_popup = MenuItem::new("Toggle Island Card", true, None);
     let item_taskbar_mode = MenuItem::new("Toggle Island / Floating Mode", true, None);
     let item_settings = MenuItem::new("Settings", true, None);
     let item_sysmon = MenuItem::new("Open Task Manager", true, None);
-    let item_quit = MenuItem::new("Quit", true, None);
 
     let mut profile_ids: HashMap<MenuId, String> = HashMap::new();
     let _ = menu.append(&item_toggle_win);
@@ -206,14 +198,12 @@ pub fn spawn_tray(
     }
 
     let _ = menu.append(&item_sysmon);
-    let _ = menu.append(&item_quit);
 
     let id_win = item_toggle_win.id().clone();
     let id_popup = item_toggle_popup.id().clone();
     let id_taskbar = item_taskbar_mode.id().clone();
     let id_settings = item_settings.id().clone();
     let id_sysmon = item_sysmon.id().clone();
-    let id_quit = item_quit.id().clone();
 
     let tx_menu = tx.clone();
     let ctx_menu = ctx.clone();
@@ -223,12 +213,6 @@ pub fn spawn_tray(
             momo_core::launch_system_monitor();
             return;
         }
-        if ev.id == id_quit {
-            let _ = tx_menu.send(TrayCommand::Quit);
-            close_eframe_window(hwnd_menu.load(Ordering::Relaxed), &ctx_menu);
-            return;
-        }
-
         let cmd = if ev.id == id_win {
             Some(TrayCommand::ToggleWindow)
         } else if ev.id == id_popup {
