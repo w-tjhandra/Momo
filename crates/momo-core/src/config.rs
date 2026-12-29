@@ -173,6 +173,48 @@ pub enum SmartMode {
     Off,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HideBehavior {
+    Always,
+    Avoid,
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PeekStyle {
+    Bar,
+    #[default]
+    #[serde(other)]
+    Eyes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FullscreenBehavior {
+    Hidden,
+    Peek,
+    Visible,
+}
+
+fn deserialize_fullscreen_behavior<'de, D>(
+    deserializer: D,
+) -> Result<Option<FullscreenBehavior>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::value::StringDeserializer;
+
+    let name = Option::<String>::deserialize(deserializer)?;
+    Ok(name.and_then(|s| {
+        let value = StringDeserializer::<D::Error>::new(s);
+        FullscreenBehavior::deserialize(value).ok()
+    }))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineConfig {
@@ -204,7 +246,15 @@ pub struct EngineConfig {
     pub lyrics_offset_ms: i32,
     pub speech_bubbles: bool,
     pub sleep_after_secs: u32,
+    pub hide_behavior: HideBehavior,
+    pub hide_delay_secs: u32,
+    pub reveal_on_hover: bool,
+    pub peek_style: PeekStyle,
+    pub alt_bypass: bool,
     pub auto_hide_fullscreen: bool,
+    /// None keeps the legacy `auto_hide_fullscreen` preference in effect.
+    #[serde(deserialize_with = "deserialize_fullscreen_behavior")]
+    pub fullscreen_behavior: Option<FullscreenBehavior>,
 }
 
 impl Default for EngineConfig {
@@ -351,7 +401,13 @@ impl Default for EngineConfig {
             lyrics_offset_ms: 0,
             speech_bubbles: true,
             sleep_after_secs: 90,
+            hide_behavior: HideBehavior::default(),
+            hide_delay_secs: 3,
+            reveal_on_hover: true,
+            peek_style: PeekStyle::default(),
+            alt_bypass: true,
             auto_hide_fullscreen: true,
+            fullscreen_behavior: None,
         }
     }
 }
@@ -567,6 +623,48 @@ pub fn save_config(cfg: &EngineConfig) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hide_settings_roundtrip_lowercase() {
+        for (hide, peek, fullscreen) in [
+            ("always", "eyes", "hidden"),
+            ("auto", "bar", "peek"),
+            ("avoid", "eyes", "visible"),
+        ] {
+            let input = serde_json::json!({
+                "hide_behavior": hide, "hide_delay_secs": 7, "reveal_on_hover": false,
+                "peek_style": peek, "alt_bypass": false, "fullscreen_behavior": fullscreen,
+                "auto_hide_fullscreen": false
+            });
+            let cfg: EngineConfig = serde_json::from_value(input.clone()).unwrap();
+            let saved = serde_json::to_value(cfg).unwrap();
+            for (key, value) in input.as_object().unwrap() {
+                assert_eq!(&saved[key], value, "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn hide_defaults_preserve_legacy_fullscreen_for_missing_or_unknown_modes() {
+        for raw in [
+            r#"{"auto_hide_fullscreen":false}"#,
+            r#"{"auto_hide_fullscreen":false,"fullscreen_behavior":"future"}"#,
+            r#"{"auto_hide_fullscreen":false,"hide_behavior":"future","peek_style":"future"}"#,
+        ] {
+            let cfg: EngineConfig = serde_json::from_str(raw).unwrap();
+            assert_eq!(cfg.hide_behavior, HideBehavior::Auto);
+            assert_eq!(cfg.hide_delay_secs, 3);
+            assert!(cfg.reveal_on_hover);
+            assert_eq!(cfg.peek_style, PeekStyle::Eyes);
+            assert!(cfg.alt_bypass);
+            assert_eq!(cfg.fullscreen_behavior, None);
+            assert!(!cfg.auto_hide_fullscreen);
+            let saved = serde_json::to_string(&cfg).unwrap();
+            let loaded: EngineConfig = serde_json::from_str(&saved).unwrap();
+            assert_eq!(loaded.fullscreen_behavior, None);
+            assert!(!loaded.auto_hide_fullscreen);
+        }
+    }
 
     #[test]
     fn smart_mode_roundtrips_lowercase() {

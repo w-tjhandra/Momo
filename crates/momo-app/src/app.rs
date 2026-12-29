@@ -9,7 +9,7 @@ use crate::{
 use eframe::egui::{
     self, Color32, CornerRadius, Margin, Pos2, RichText, Stroke, Vec2, ViewportCommand,
 };
-use momo_core::config::SmartMode;
+use momo_core::config::{FullscreenBehavior as Full, HideBehavior, PeekStyle, SmartMode};
 use momo_core::profiles::{self, ProfileEntry, ProfilesStore};
 use momo_core::{config::UiMode, Persona, RawSnapshot};
 use momo_core::{
@@ -67,6 +67,7 @@ fn phase9_hide_disconnects_media_until_restore() {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
+    Visibility,
     General,
     System,
     Metrics,
@@ -187,6 +188,9 @@ pub struct MomoApp {
     next_cover: f64,
     covered: bool,
     suppressed: bool,
+    visibility: crate::visibility::Visibility,
+    edge_reveal: bool,
+    bypass: bool,
     #[cfg(target_os = "linux")]
     banner_layer: bool,
     confirm_quit: bool,
@@ -334,6 +338,9 @@ impl MomoApp {
             next_cover: 0.,
             covered: false,
             suppressed: false,
+            visibility: Default::default(),
+            edge_reveal: false,
+            bypass: false,
             #[cfg(target_os = "linux")]
             banner_layer: false,
             confirm_quit: false,
@@ -405,6 +412,7 @@ impl MomoApp {
     }
 
     fn set_view(&mut self, ctx: &egui::Context, next: ViewMode) {
+        self.visibility.wake(ctx.input(|i| i.time));
         self.confirm_quit = false;
         self.banner.clear();
         self.hide_after_init = false;
@@ -1315,6 +1323,15 @@ impl MomoApp {
         let bat = &self.raw.battery;
         bat.present && bat.status.eq_ignore_ascii_case("Discharging")
     }
+    fn fullscreen_choice(&self) -> Full {
+        self.config
+            .fullscreen_behavior
+            .unwrap_or(if self.config.auto_hide_fullscreen {
+                Full::Hidden
+            } else {
+                Full::Visible
+            })
+    }
     fn render_settings(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let mut changed = false;
 
@@ -1380,19 +1397,20 @@ impl MomoApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.;
-                    let width = (ui.available_width() - 10.) / 6.;
+                    let width = (ui.available_width() - 12.) / 7.;
                     for (tab, text) in [
                         (SettingsTab::General, "General"),
                         (SettingsTab::System, "System"),
                         (SettingsTab::Metrics, "Metrics"),
-                        (SettingsTab::Thresholds, "Thresholds"),
+                        (SettingsTab::Thresholds, "Limits"),
                         (SettingsTab::Profiles, "Profiles"),
                         (SettingsTab::Style, "Style"),
+                        (SettingsTab::Visibility, "Visibility"),
                     ] {
                         let active = self.settings_tab == tab;
                         let btn = egui::Button::new(
                             RichText::new(text)
-                                .font(theme::heading(13.))
+                                .font(theme::heading(12.))
                                 .color(if active { theme::PINK } else { theme::MUTED }),
                         )
                         .fill(if active {
@@ -1416,6 +1434,87 @@ impl MomoApp {
                 (ui.available_height() - if self.status_msg.is_some() { 22. } else { 0. }).max(1.),
             )
             .show(ui, |ui| match self.settings_tab {
+                SettingsTab::Visibility => {
+                    card(ui, "Desktop", theme::CHART[0], |ui| {
+                        ui.horizontal(|ui| {
+                            for (v, label) in [
+                                (HideBehavior::Always, "Always visible"),
+                                (HideBehavior::Auto, "Auto hide"),
+                                (HideBehavior::Avoid, "Avoid cursor"),
+                            ] {
+                                changed |= ui
+                                    .selectable_value(&mut self.config.hide_behavior, v, label)
+                                    .changed();
+                            }
+                        });
+                        match self.config.hide_behavior {
+                            HideBehavior::Auto => {
+                                ui.horizontal(|ui| {
+                                    ui.label("Hide after");
+                                    changed |= ui
+                                        .add(
+                                            egui::Slider::new(
+                                                &mut self.config.hide_delay_secs,
+                                                1..=30,
+                                            )
+                                            .suffix(" s"),
+                                        )
+                                        .changed();
+                                });
+                            }
+                            HideBehavior::Avoid => {
+                                ui.small(
+                                    "Approach the sides to tuck Momo away. Use the center to open.",
+                                );
+                            }
+                            HideBehavior::Always => {
+                                ui.small("Keep the full pill on screen.");
+                            }
+                        }
+                        changed |= toggle(
+                            ui,
+                            &mut self.config.alt_bypass,
+                            "Hold Alt for click-through",
+                        );
+                    });
+                    card(ui, "Peek", theme::PINK, |ui| {
+                        ui.horizontal(|ui| {
+                            for (v, label) in [
+                                (PeekStyle::Eyes, "Momo eyes"),
+                                (PeekStyle::Bar, "Minimal bar"),
+                            ] {
+                                changed |= ui
+                                    .selectable_value(&mut self.config.peek_style, v, label)
+                                    .changed();
+                            }
+                        });
+                        changed |= toggle(
+                            ui,
+                            &mut self.config.reveal_on_hover,
+                            "Reveal on hover · 150 ms",
+                        );
+                        ui.small("Click the small pill to open. Pinned cards stay open.");
+                    });
+                    card(ui, "Fullscreen", theme::CHART[2], |ui| {
+                        let mut choice = self.fullscreen_choice();
+                        ui.horizontal(|ui| {
+                            for (v, label) in [
+                                (Full::Hidden, "Fully hidden"),
+                                (Full::Peek, "Peek"),
+                                (Full::Visible, "Always visible"),
+                            ] {
+                                if ui.selectable_value(&mut choice, v, label).changed() {
+                                    self.config.fullscreen_behavior = Some(choice);
+                                    self.config.auto_hide_fullscreen = choice != Full::Visible;
+                                    changed = true;
+                                }
+                            }
+                        });
+                        ui.small(
+                            "Auto, Gaming and Presentation override this setting and hide Momo.",
+                        );
+                    });
+                }
                 SettingsTab::General => {
                     card(ui, "Desktop", theme::CHART[0], |ui| {
                         ui.horizontal(|ui| {
@@ -1464,13 +1563,6 @@ impl MomoApp {
                             Err(e) => {
                                 ui.small(format!("Startup: {e}"));
                             }
-                        }
-                        {
-                            changed |= toggle(
-                                ui,
-                                &mut self.config.auto_hide_fullscreen,
-                                "Hide over fullscreen apps",
-                            );
                         }
                     });
                     card(ui, "Notifications", theme::PINK, |ui| {
@@ -1986,13 +2078,13 @@ impl eframe::App for MomoApp {
         }
         let was_covered = self.covered;
         let selected = self.config.smart_mode;
-        let enabled = self.config.auto_hide_fullscreen
-            || selected == SmartMode::Auto
-            || smart::quiet(selected);
-        if !enabled {
-            self.covered = false;
-            self.next_cover = 0.;
-        } else if now >= self.next_cover {
+        let fullscreen = if selected == SmartMode::Auto || smart::quiet(selected) {
+            Full::Hidden
+        } else {
+            self.fullscreen_choice()
+        };
+        let enabled = fullscreen != Full::Visible;
+        if now >= self.next_cover {
             self.next_cover = now + 0.25;
             #[cfg(windows)]
             {
@@ -2008,13 +2100,16 @@ impl eframe::App for MomoApp {
                         .unwrap_or(false);
             }
         }
-        if enabled {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
-        if self.covered && self.view != ViewMode::Compact {
+        ctx.request_repaint_after(Duration::from_millis(250));
+        let passive = self.covered && enabled;
+        let full_peek = self.covered && fullscreen == Full::Peek;
+        if passive && self.view != ViewMode::Compact {
             self.set_view(ctx, ViewMode::Compact);
         }
-        if !self.covered {
+        if was_covered != self.covered {
+            self.visibility.wake(now);
+        }
+        if !passive || full_peek {
             self.collect(now);
         }
         let mode = smart::resolve(selected, self.covered, self.discharging());
@@ -2030,11 +2125,38 @@ impl eframe::App for MomoApp {
                 && banner_eligible(self.view, self.covered, &self.charge, now);
             feed.poll(&mut self.banner, now, eligible);
         }
-        let hide = platform::suppress(enabled, self.covered, self.banner.active(now));
+        let hide = platform::suppress(
+            fullscreen == Full::Hidden,
+            self.covered,
+            self.banner.active(now),
+        );
+        let probe =
+            self.config.alt_bypass || full_peek || self.config.hide_behavior == HideBehavior::Avoid;
+        #[cfg(target_os = "linux")]
+        let sample = if probe && !hide {
+            self.above_watch.as_ref().and_then(|w| w.pointer_alt())
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let sample = if probe && !hide {
+            platform::pointer_alt(self.hwnd)
+        } else {
+            None
+        };
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let sample: Option<(Pos2, bool)> = None;
+        let local = sample.map(|(p, _)| Pos2::new(p.x / scale, p.y / scale));
+        let alt = self.config.alt_bypass && sample.is_some_and(|(_, alt)| alt);
+        let hover = if passive || alt { false } else { hover };
+        let pass = passive || alt;
+        if alt || full_peek || self.config.hide_behavior == HideBehavior::Avoid {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
         #[cfg(target_os = "linux")]
         if let Some(w) = &self.above_watch {
             // Keep the empty shape between banners; remap back only on fullscreen exit.
-            let layer = self.covered && (!hide || self.banner_layer);
+            let layer = passive && (!hide || self.banner_layer);
             if layer != self.banner_layer && w.banner_layer(layer).is_some() {
                 self.banner_layer = layer;
                 self.position = None;
@@ -2042,8 +2164,9 @@ impl eframe::App for MomoApp {
             }
         }
         // Never let a transient alert intercept clicks intended for a game.
-        if was_covered != self.covered || hide != self.suppressed {
-            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(self.covered));
+        if self.bypass != pass || hide != self.suppressed {
+            self.bypass = pass;
+            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(pass));
         }
         if hide != self.suppressed {
             self.suppressed = hide;
@@ -2083,8 +2206,10 @@ impl eframe::App for MomoApp {
         {
             self.set_view(ctx, ViewMode::Compact);
         } else if self.view == ViewMode::Compact
+            && !self.visibility.peek
+            && self.config.hide_behavior != HideBehavior::Avoid
             && hover
-            && !self.covered
+            && !passive
             && !self.banner.active(now)
             && !self.timer.done()
             && !quiet
@@ -2099,7 +2224,7 @@ impl eframe::App for MomoApp {
         self.focused = focus;
         let bat = &self.raw.battery;
         let pop = !self.timer.done()
-            && !self.covered
+            && !passive
             && !self.banner.active(now)
             && !self.history.0.is_empty()
             && self.charge.update(
@@ -2190,7 +2315,7 @@ impl eframe::App for MomoApp {
         if baseline + extra > screen.width() - 16. {
             bubble = None;
         }
-        let target = match self.view {
+        let mut target = match self.view {
             ViewMode::Compact if self.timer.active() && !notice && !pop => {
                 bubble = None;
                 if self.timer.done() {
@@ -2212,11 +2337,49 @@ impl eframe::App for MomoApp {
         }
         .min(screen.size() - Vec2::splat(16.));
         let (pointer, down) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.primary_down()));
+        let bounds = ctx.screen_rect();
+        let top_offset = ctx
+            .input(|i| i.viewport().inner_rect)
+            .map_or(0., |r| r.top() - screen.top());
+        let centered = self.config.ui_mode == UiMode::DynamicIsland;
+        let near = avoid_near(local, bounds, target, centered, top_offset);
+        let over = if full_peek {
+            local.is_some_and(|p| bounds.contains(p))
+        } else {
+            hover
+        };
+        let avoid = self.config.hide_behavior == HideBehavior::Avoid && !self.covered;
+        // Hold the top edge throughout a reveal. Recomputing it from window-local
+        // pointer Y would move the window back and forth under a stationary mouse.
+        self.edge_reveal = compact && over && (self.visibility.peek || self.edge_reveal);
+        let peek = self.visibility.update(
+            now,
+            crate::visibility::Input {
+                delay: self.config.hide_delay_secs.clamp(1, 30) as f64,
+                hover: over,
+                reveal: self.config.reveal_on_hover,
+                near,
+                avoid,
+                force: full_peek,
+                keep: !compact
+                    || notice
+                    || pop
+                    || self.timer.done()
+                    || (!full_peek
+                        && (self.covered || self.config.hide_behavior == HideBehavior::Always))
+                    || (down && !self.visibility.peek),
+            },
+        );
+        if peek {
+            target = Vec2::new(64., 12.);
+            bubble = None;
+        }
         self.motion.advance(!compact, dt);
         let pressed = down && compact;
         let size = self
             .motion
-            .resize(target, dt, pressed)
+            .resize(target, dt, pressed && !peek)
+            .max(Vec2::new(64., 12.))
             .min(screen.size() - Vec2::splat(16.))
             .round();
         let moving = size != target.round()
@@ -2236,7 +2399,15 @@ impl eframe::App for MomoApp {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
         }
         if self.config.ui_mode == UiMode::DynamicIsland || self.needs_onscreen_pos {
-            let pos = Pos2::new(screen.center().x - size.x / 2., screen.top() + 7.);
+            let pos = Pos2::new(
+                screen.center().x - size.x / 2.,
+                screen.top()
+                    + if self.edge_reveal {
+                        0.
+                    } else {
+                        7. * ((size.y - 12.) / 32.).clamp(0., 1.)
+                    },
+            );
             if self.position != Some(pos) || self.needs_onscreen_pos {
                 ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
                 self.position = Some(pos);
@@ -2281,6 +2452,39 @@ impl eframe::App for MomoApp {
                 as u8,
         );
         let show_bar = compact && (phase < 0.24 || size.y < 62.);
+        if alt {
+            return;
+        }
+        if compact && (peek || ctx.screen_rect().height() < 32.) {
+            let rect = ctx.screen_rect();
+            let p = ctx.layer_painter(egui::LayerId::background());
+            p.rect_filled(rect, rect.height() * 0.5, theme::BG);
+            let eyes = self.config.show_mascot && self.config.peek_style == PeekStyle::Eyes;
+            crate::peek::paint(
+                &p,
+                rect,
+                eyes,
+                base,
+                self.motion.face.shut,
+                music,
+                self.timer.progress(instant),
+                now,
+            );
+            if !passive && ctx.input(|i| i.pointer.primary_pressed()) {
+                self.set_view(ctx, ViewMode::Popup);
+            }
+            if !passive && ctx.input(|i| i.pointer.secondary_pressed()) {
+                self.set_view(ctx, ViewMode::Settings);
+            }
+            if moving || over || music.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            } else if eyes {
+                ctx.request_repaint_after(Duration::from_millis(
+                    self.motion.face.wake_ms(now, 125),
+                ));
+            }
+            return;
+        }
         let frame = egui::Frame::NONE
             .fill(theme::BG)
             .stroke(stroke)
@@ -2339,4 +2543,52 @@ impl eframe::App for MomoApp {
         };
         ctx.request_repaint_after(Duration::from_millis(ms));
     }
+}
+
+fn avoid_near(
+    local: Option<Pos2>,
+    bounds: egui::Rect,
+    target: Vec2,
+    centered: bool,
+    top_offset: f32,
+) -> bool {
+    // Compare against the expanded footprint, not the shrinking window.
+    // egui hover disappears when the pill shrinks, so only trust native samples.
+    local.is_some_and(|p| {
+        let x = if centered {
+            p.x - bounds.center().x
+        } else {
+            p.x - 32.
+        };
+        let in_width = if centered {
+            x.abs() <= target.x * 0.5 + 6.
+        } else {
+            p.x >= -6. && p.x <= target.x + 6.
+        };
+        let y = if centered { p.y + top_offset - 7. } else { p.y };
+        in_width && x.abs() > 32. && (-7. ..=target.y + 6.).contains(&y)
+    })
+}
+
+#[test]
+fn avoid_keeps_full_pill_without_native_sample() {
+    use crate::visibility::{Input, Visibility};
+    let mut visibility = Visibility::default();
+    let target = Vec2::new(200., 40.);
+    let bounds = egui::Rect::from_min_size(Pos2::ZERO, target);
+    let side = Some(Pos2::new(160., 20.));
+    let mut update = |now, local, pointer: Option<Pos2>| {
+        visibility.update(
+            now,
+            Input {
+                avoid: true,
+                hover: pointer.is_some(),
+                near: avoid_near(local, bounds, target, true, 7.),
+                ..Default::default()
+            },
+        )
+    };
+    assert!(update(0., side, None));
+    assert!(!update(1., None, side));
+    assert!(!update(2., None, None));
 }

@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "momo-app"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "dbus",
  "eframe",
@@ -1806,7 +1806,7 @@ dependencies = [
 
 [[package]]
 name = "momo-cli"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "momo-core",
  "serde_json",
@@ -1814,7 +1814,7 @@ dependencies = [
 
 [[package]]
 name = "momo-core"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "libc",
  "libloading 0.8.9",
@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "momo-ffi"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "momo-core",
  "serde_json",

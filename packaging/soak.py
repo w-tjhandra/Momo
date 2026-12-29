@@ -61,8 +61,8 @@ with tempfile.TemporaryDirectory() as tmp:
     cycles = args.cycles
     cfg = Path(tmp) / "momo/config.json"
     cfg.parent.mkdir()
-    if mode != "default":
-        cfg.write_text(json.dumps({mode: True}))
+    # The stress loop clicks fixed positions on the full pill, not the peek tab.
+    cfg.write_text(json.dumps({"hide_behavior": "always", "battery_saver": args.saver}))
     start = time.monotonic()
     p = subprocess.Popen([exe], env=env)
     try:

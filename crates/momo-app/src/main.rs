@@ -15,12 +15,14 @@ mod instance;
 mod mascot;
 mod media;
 mod notices;
+mod peek;
 mod persona;
 mod platform;
 mod smart;
 mod startup;
 mod theme;
 mod tray;
+mod visibility;
 
 use app::MomoApp;
 use eframe::egui;
@@ -69,7 +71,7 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Momo")
         .with_inner_size([360.0, 44.0])
-        .with_min_inner_size([150.0, 34.0])
+        .with_min_inner_size([64.0, 12.0])
         .with_decorations(decorated)
         .with_transparent(true)
         .with_taskbar(!config.widget_mode)

@@ -139,7 +139,7 @@ The default polling interval is 2,000 ms. **System → Battery saver** slows bac
 
 This example uses a deliberately low **42°C test limit** to show the warning without overheating the machine. It is not a recommended threshold.
 
-- Set warning and critical limits under **Settings → Thresholds**. The alert row identifies the sensor, measured value and limit. Multiple GPUs are numbered.
+- Set warning and critical limits under **Settings → Limits**. The alert row identifies the sensor, measured value and limit. Multiple GPUs are numbered.
 - Critical readings take priority over warnings. Within a severity level, Momo selects the largest proportional overshoot. CPU and GPU utilization trigger **High load** or **Critical load**, distinct from temperature warnings.
 - When the trigger disappears, **Last alert** shows the previous reading for six seconds. A missing sensor does not prove the hardware cooled down. This row does not send a desktop notification or write a history file.
 
@@ -173,11 +173,21 @@ Open **Settings → Profiles → Smart mode**. These temporary rules are separat
 | Presentation | Hide during fullscreen, disable hover expansion, stop the Momo notification listener and hide music details even on the Music page. |
 | Battery | Use battery saver rendering while keeping manual access to the Music page. |
 
-All active modes suppress speech bubbles and compact song titles. Auto, Gaming and Presentation enforce fullscreen hiding even if the General switch is off. Auto treats fullscreen video like a game; it does not inspect process names, window titles or screen content. Battery switching relies on available battery telemetry. **Presentation is manual** and does not mute other apps or system notifications. Use the OS Do Not Disturb setting for screen sharing.
+All active modes suppress speech bubbles and compact song titles. Auto, Gaming and Presentation enforce fullscreen hiding regardless of the Visibility setting. Auto treats fullscreen video like a game; it does not inspect process names, window titles or screen content. Battery switching relies on available battery telemetry. **Presentation is manual** and does not mute other apps or system notifications. Use the OS Do Not Disturb setting for screen sharing.
+
+### Smart Hide and Peek
+
+Right-click the pill or the small tab and open **Settings → Visibility**. These controls apply to the standalone app.
+
+- **Auto hide** (default) shrinks the actual window to 64 × 12 logical pixels after 3 seconds away from the pill. Adjust the delay from 1 to 30 seconds. The expanded card and Settings do not shrink into Peek.
+- **Avoid cursor** tucks the pill away as you approach its sides. Use the center to open it. **Always visible** keeps the normal pill instead.
+- **Reveal on hover** shows the full pill after 150 ms in Auto hide. Turn it off for click-only access. Click the small tab to open the card directly.
+- **Momo eyes** react to heat and music. Choose **Minimal bar** for a quieter indicator. Hiding the mascot also selects the bar visually. The thin orange line tracks Focus progress. A finished timer brings back the pill until dismissed, subject to fullscreen hiding.
+- **Hold Alt for click-through** temporarily makes Momo transparent so you can reach controls underneath. Release Alt to restore it. This needs Windows or X11 pointer access; compositor shortcuts and native Wayland restrictions can interfere.
 
 ### Fullscreen, tray and privacy
 
-**Hide over fullscreen apps** is on by default. It hides the island when the foreground game or video fills the primary display. If notifications are enabled, a temporary click-through banner can appear without opening the full card. Manually hiding Momo from the tray stops the listener instead.
+Under **Visibility → Fullscreen**, choose **Fully hidden** (default), **Peek** or **Always visible**. Fullscreen Peek is click-through; hover can reveal the readings without taking focus. Enabled notifications can temporarily appear over hidden or peeking windows, then return to the previous state. Manually hiding Momo from the tray stops the listener instead.
 
 Windows checks foreground bounds. X11 uses EWMH fullscreen state, and KDE Plasma can also report native Wayland windows. Other Wayland compositors may not expose this state. Exclusive games may prevent overlays.
 
@@ -274,7 +284,13 @@ The standalone app reads these optional keys from the shared `config.json` (defa
   "sleep_after_secs": 90,
   "battery_saver": false,
   "smart_mode": "off",
-  "auto_hide_fullscreen": true
+  "auto_hide_fullscreen": true,
+  "fullscreen_behavior": "hidden",
+  "hide_behavior": "auto",
+  "hide_delay_secs": 3,
+  "reveal_on_hover": true,
+  "peek_style": "eyes",
+  "alt_bypass": true
 }
 ```
 

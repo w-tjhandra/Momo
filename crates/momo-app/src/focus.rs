@@ -51,6 +51,10 @@ impl Focus {
             State::Done => Duration::ZERO,
         }
     }
+    pub fn progress(&self, now: Instant) -> Option<f32> {
+        self.active()
+            .then(|| 1. - self.remaining(now).as_secs_f32() / (self.minutes as f32 * 60.))
+    }
     pub fn reset(&mut self) {
         self.state = State::Ready;
     }

@@ -70,6 +70,26 @@ pub fn wake_eframe_window(hwnd: isize, ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     ctx.request_repaint();
 }
+/// Client-relative physical pixels, even outside the window, and current Alt state.
+#[cfg(windows)]
+pub fn pointer_alt(hwnd: isize) -> Option<(eframe::egui::Pos2, bool)> {
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::ScreenToClient,
+        UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU},
+    };
+    let mut point = POINT { x: 0, y: 0 };
+    unsafe {
+        if hwnd == 0
+            || GetCursorPos(&mut point) == 0
+            || ScreenToClient(hwnd as HWND, &mut point) == 0
+        {
+            return None;
+        }
+        let alt = GetAsyncKeyState(VK_MENU as i32) < 0;
+        Some((pos2(point.x as f32, point.y as f32), alt))
+    }
+}
 #[cfg(windows)]
 pub fn covered(own: isize) -> bool {
     let own = own as HWND;
@@ -166,6 +186,15 @@ impl AboveWatch {
             active,
             full,
         })
+    }
+    /// Window-relative physical pixels, even outside the window, and current Mod1 state.
+    pub fn pointer_alt(&self) -> Option<(eframe::egui::Pos2, bool)> {
+        use x11rb::protocol::xproto::{ConnectionExt, KeyButMask};
+        let reply = self.conn.query_pointer(self.window).ok()?.reply().ok()?;
+        reply.same_screen.then_some((
+            pos2(reply.win_x as f32, reply.win_y as f32),
+            u16::from(reply.mask) & u16::from(KeyButMask::MOD1) != 0,
+        ))
     }
     pub fn idle_ms(&self) -> Option<u32> {
         use x11rb::protocol::screensaver::ConnectionExt;
