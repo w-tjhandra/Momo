@@ -1,59 +1,87 @@
 name: CI
-
 on:
   push:
     branches: [master, main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  linux:
-    runs-on: ubuntu-latest
+  package:
+    name: Build and test (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+          - os: windows-latest
+            platform: windows
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Linux build dependencies
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libdbus-1-dev \
-            libgl-dev \
-            libx11-dev \
-            libxcb1-dev \
-            libxkbcommon-dev \
-            libwayland-dev \
-            qt6-base-dev \
-            qt6-declarative-dev
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-      - name: Run unit tests
-        run: cargo test --workspace
-      - name: Build release binaries
-        run: cargo build --release --workspace
-      - name: Build KDE Qt6 QML plugin
-        run: make -C qml-plugin
-      - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+          sudo apt-get install -y pkg-config libdbus-1-dev libgl-dev libx11-dev libxcb1-dev libxkbcommon-dev libwayland-dev qt6-base-dev qt6-declarative-dev
+      - name: Locate NSIS 3
+        if: runner.os == 'Windows'
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $compiler)) { choco install nsis -y --no-progress }
+          if (!(Test-Path $compiler)) { throw 'NSIS not installed' }
+          "MAKENSIS=$compiler" >> $env:GITHUB_ENV
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --release --workspace
+      - name: Build Plasma plugin
+        if: runner.os == 'Linux'
+        run: make -C qml-plugin MOC="$(pkg-config --variable=libexecdir Qt6Core)/moc"
+      - run: python packaging/release.py ${{ matrix.platform }}
+      - name: Verify hashes and test Linux install lifecycle
+        if: runner.os == 'Linux'
+        run: |
+          (cd target/release && sha256sum -c SHA256SUMS-linux)
+          tar xzf target/release/momo-linux-x86_64.tar.gz -C "$RUNNER_TEMP"
+          bash packaging/test-linux.sh "$RUNNER_TEMP/momo-linux-x86_64"
+      - name: Verify hashes and test Windows install lifecycle
+        if: runner.os == 'Windows'
+        working-directory: target/release
+        run: |
+          foreach ($line in Get-Content SHA256SUMS-windows) {
+            $digest, $name = $line -split '  '
+            if ((Get-FileHash $name).Hash -ne $digest) { throw "Hash mismatch: $name" }
+          }
+          $dir = "$env:LOCALAPPDATA\Programs\Momo"
+          if (Test-Path $dir) { throw 'Expected a clean runner' }
+          foreach ($attempt in 1..2) {
+            $proc = Start-Process .\momo-setup-x86_64.exe -ArgumentList '/S' -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Install failed: $attempt" }
+            foreach ($file in 'momo.exe','momo-app.exe') {
+              if ((Get-FileHash "$dir\$file").Hash -ne (Get-FileHash $file).Hash) { throw "Incorrect $file" }
+            }
+          }
+          $proc = Start-Process "$dir\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          if ($proc.ExitCode -ne 0 -or (Test-Path "$dir\momo-app.exe")) { throw 'Uninstall failed' }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: momo-linux-x86_64
+          name: momo-${{ matrix.platform }}-x86_64
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
           path: |
-            target/release/momo
-            target/release/momo-app
-            qml-plugin/libmomoqml.so
-
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-      - name: Run unit tests
-        run: cargo test --workspace
-      - name: Build release binaries
-        run: cargo build --release --workspace
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: momo-windows-x86_64
-          path: |
-            target/release/momo.exe
-            target/release/momo-app.exe
+            target/release/momo-linux-x86_64.tar.gz
+            target/release/momo-windows-x86_64.zip
+            target/release/momo-setup-x86_64.exe
+            target/release/SHA256SUMS-${{ matrix.platform }}

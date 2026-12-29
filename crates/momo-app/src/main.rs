@@ -5,7 +5,10 @@
 
 mod animation;
 mod app;
+mod bell;
+mod chime;
 mod companion;
+mod focus;
 mod idle;
 mod insight;
 mod instance;
@@ -14,6 +17,7 @@ mod media;
 mod notices;
 mod persona;
 mod platform;
+mod smart;
 mod startup;
 mod theme;
 mod tray;

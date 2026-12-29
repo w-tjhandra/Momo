@@ -1,4 +1,5 @@
 use crate::animation::{blend, smooth, Motion};
+use crate::smart;
 use crate::theme::{self, Action};
 use crate::tray::{spawn_tray, TrayCommand, TrayHandle};
 use crate::{
@@ -8,6 +9,7 @@ use crate::{
 use eframe::egui::{
     self, Color32, CornerRadius, Margin, Pos2, RichText, Stroke, Vec2, ViewportCommand,
 };
+use momo_core::config::SmartMode;
 use momo_core::profiles::{self, ProfileEntry, ProfilesStore};
 use momo_core::{config::UiMode, Persona, RawSnapshot};
 use momo_core::{
@@ -236,10 +238,12 @@ pub struct MomoApp {
     beat: crate::animation::Spring,
     music_pill: bool,
     media: Option<crate::media::Media>,
-    music_page: bool,
+    timer: crate::focus::Focus,
+    alarm_until: f64,
+    page_index: usize,
     page_position: f32,
     page_tick: f64,
-    page_heights: [f32; 2],
+    page_heights: [f32; 3],
     last_resize: Option<(u32, u32)>,
     login: std::io::Result<bool>,
     status_msg: Option<String>,
@@ -379,10 +383,12 @@ impl MomoApp {
             beat: Default::default(),
             music_pill: false,
             media: None,
-            music_page: false,
+            timer: Default::default(),
+            alarm_until: 0.,
+            page_index: 0,
             page_position: 0.,
             page_tick: 0.,
-            page_heights: [494., 352.],
+            page_heights: [494., 352., 350.],
             last_resize: None,
             login: Ok(false),
             status_msg: None,
@@ -411,8 +417,12 @@ impl MomoApp {
             self.last_card = next;
         }
         if next == ViewMode::Popup && self.view == ViewMode::Compact {
-            self.music_page = self.music_pill;
-            self.page_position = if self.music_page { 1. } else { 0. };
+            self.page_index = if self.timer.active() {
+                2
+            } else {
+                self.music_pill as usize
+            };
+            self.page_position = self.page_index as f32;
         }
         if next == ViewMode::Settings {
             self.login = crate::startup::enabled();
@@ -670,16 +680,26 @@ impl MomoApp {
     fn face(&self, ui: &mut egui::Ui, size: f32) {
         if self.config.show_mascot {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+            let now = ui.input(|i| i.time);
+            let done = self.timer.done() && !self.banner.active(now);
+            let time = if now < self.alarm_until { now } else { 0. };
+            let mut center = if self.view == ViewMode::Compact
+                && size == 32.
+                && (rect.center().x > 60. || self.banner.active(ui.input(|i| i.time)))
+            {
+                rect.center()
+            } else {
+                Pos2::new(30. + 10. * self.motion.phase, 22. + 12. * self.motion.phase)
+            };
+            if done {
+                center = rect.center();
+                if self.config.persona != Persona::Minimal {
+                    center.y -= 3. * (time as f32 * 11.).sin().abs();
+                }
+            }
             crate::persona::paint(
                 ui.painter(),
-                if self.view == ViewMode::Compact
-                    && size == 32.
-                    && (rect.center().x > 60. || self.banner.active(ui.input(|i| i.time)))
-                {
-                    rect.center()
-                } else {
-                    Pos2::new(30. + 10. * self.motion.phase, 22. + 12. * self.motion.phase)
-                },
+                center,
                 32. + 14. * self.motion.phase,
                 self.config.persona,
                 self.face_mood,
@@ -687,6 +707,14 @@ impl MomoApp {
                 self.music_since.map(|_| self.beat.x),
                 ui.input(|i| i.time),
             );
+            if done {
+                crate::bell::paint(
+                    ui.painter(),
+                    center + Vec2::new(size * 0.34, size * 0.20),
+                    size * 0.75,
+                    time,
+                );
+            }
         }
     }
     fn compact(
@@ -710,8 +738,22 @@ impl MomoApp {
                 );
             }
             self.face(ui, 32.);
+            if self.timer.done() && !notice && !self.config.show_mascot {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.), egui::Sense::hover());
+                let now = ui.input(|i| i.time);
+                crate::bell::paint(
+                    ui.painter(),
+                    rect.center(),
+                    30.,
+                    if now < self.alarm_until { now } else { 0. },
+                );
+            }
             if notice {
                 self.banner.paint(ui, ui.input(|i| i.time));
+                return;
+            }
+            if self.timer.active() && !pop {
+                self.timer.pill(ui);
                 return;
             }
             if !pop && self.config.show_mascot && self.config.persona == Persona::Cute {
@@ -821,6 +863,12 @@ impl MomoApp {
         if resp.clicked() {
             if notice {
                 self.banner.clear();
+                self.hover_blocked = true;
+                ctx.request_repaint();
+                return;
+            }
+            if self.timer.done() {
+                self.timer.reset();
                 self.hover_blocked = true;
                 ctx.request_repaint();
                 return;
@@ -981,28 +1029,36 @@ impl MomoApp {
             ui.separator();
             let (nav, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.), egui::Sense::hover());
-            let mut next = self.music_page;
+            let mut next = self.page_index;
             if self.view == ViewMode::Popup
                 && !ctx.memory(|m| m.any_popup_open())
                 && !ctx.wants_keyboard_input()
             {
                 if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
-                    next = false;
+                    next = next.saturating_sub(1);
                 }
                 if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
-                    next = true;
+                    next = (next + 1).min(2);
                 }
             }
-            for (right, label) in [(false, "System"), (true, "Music")] {
-                let sign = if right { 1. } else { -1. };
-                let center = nav.center() + Vec2::new(sign * 51., 0.);
+            let labels = [
+                "System",
+                "Music",
+                if self.timer.done() {
+                    "Time’s up!"
+                } else {
+                    "Focus"
+                },
+            ];
+            for (index, label) in labels.iter().enumerate() {
+                let center = nav.center() + Vec2::new((index as f32 - 1.) * 102., 0.);
                 let tab = egui::Rect::from_center_size(center, Vec2::new(98., 26.));
-                let button = ui.interact(tab, ui.id().with(("tab", right)), egui::Sense::click());
+                let button = ui.interact(tab, ui.id().with(("tab", index)), egui::Sense::click());
                 if button.clicked() {
-                    next = right;
+                    next = index;
                 }
-                let active = self.music_page == right;
-                let color = if right { theme::PINK } else { theme::CHART[0] };
+                let active = self.page_index == index;
+                let color = [theme::CHART[0], theme::PINK, theme::CHART[3]][index];
                 if active || button.hovered() {
                     ui.painter().rect_filled(
                         tab,
@@ -1017,6 +1073,17 @@ impl MomoApp {
                     theme::heading(13.),
                     if active { color } else { theme::MUTED },
                 );
+            }
+            for right in [false, true] {
+                let sign = if right { 1. } else { -1. };
+                let index = if right {
+                    (self.page_index + 1).min(2)
+                } else {
+                    self.page_index.saturating_sub(1)
+                };
+                let active = index == self.page_index;
+                let color = theme::TEXT;
+                let label = labels[index];
                 let c = Pos2::new(
                     if right {
                         nav.right() - 15.
@@ -1033,7 +1100,7 @@ impl MomoApp {
                     )
                     .on_hover_text(label);
                 if arrow.clicked() {
-                    next = right;
+                    next = index;
                 }
                 ui.painter().add(egui::Shape::line(
                     vec![
@@ -1053,37 +1120,42 @@ impl MomoApp {
                     ),
                 ));
             }
-            self.music_page = next;
+            self.page_index = next;
             let now = ctx.input(|i| i.time);
             let elapsed = (now - self.page_tick).clamp(0., 0.05) as f32;
             self.page_tick = now;
-            let target = if next { 1. } else { 0. };
+            let target = next as f32;
             self.page_position +=
                 (target - self.page_position).clamp(-elapsed / 0.24, elapsed / 0.24);
-            let fraction = smooth(self.page_position);
+            let fraction = self.page_position.floor() + smooth(self.page_position.fract());
             if self.page_position != target {
                 ctx.request_repaint();
             }
             let viewport = ui.available_rect_before_wrap();
             let top = ui.min_rect().top();
-            for music in [false, true] {
-                let offset = if music { 1. - fraction } else { -fraction };
+            for index in 0..3 {
+                let offset = index as f32 - fraction;
                 if offset.abs() >= 1. {
                     continue;
                 }
                 let rect = viewport.translate(Vec2::new(offset * (viewport.width() + 16.), 0.));
                 let mut page = ui.new_child(
                     egui::UiBuilder::new()
-                        .id_salt(("page", music))
+                        .id_salt(("page", index))
                         .max_rect(rect),
                 );
                 page.set_clip_rect(ui.clip_rect().intersect(viewport));
                 if self.page_position != target {
                     page.disable();
                 }
-                let overflow = if music {
+                let overflow = if index == 2 {
+                    self.timer.show(&mut page);
+                    0.
+                } else if index == 1 {
                     let previous = (self.config.show_lyrics, self.config.lyrics_offset_ms);
-                    if let Some(media) = &self.media {
+                    if self.config.smart_mode == SmartMode::Presentation {
+                        page.label("Music hidden in Presentation mode.");
+                    } else if let Some(media) = &self.media {
                         media.show(
                             &mut page,
                             &mut self.config.show_lyrics,
@@ -1098,12 +1170,12 @@ impl MomoApp {
                     self.system_page(&mut page)
                 };
                 if self.view == ViewMode::Popup
-                    && music == next
-                    && (music || !self.popup_groups.is_empty())
+                    && index == next
+                    && (index != 0 || !self.popup_groups.is_empty())
                 {
                     let height = (page.min_rect().bottom() - top + overflow + 26.).ceil();
-                    if self.page_heights[music as usize] != height {
-                        self.page_heights[music as usize] = height;
+                    if self.page_heights[index] != height {
+                        self.page_heights[index] = height;
                         ctx.request_repaint();
                     }
                 }
@@ -1239,6 +1311,10 @@ impl MomoApp {
         (sensors.content_size.y - sensors.inner_rect.height()).max(0.)
     }
 
+    fn discharging(&self) -> bool {
+        let bat = &self.raw.battery;
+        bat.present && bat.status.eq_ignore_ascii_case("Discharging")
+    }
     fn render_settings(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let mut changed = false;
 
@@ -1405,18 +1481,26 @@ impl MomoApp {
                         );
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(
+                                RichText::new(if smart::quiet(self.config.smart_mode) {
+                                    "Paused by smart mode"
+                                } else {
                                     self.feed
                                         .as_ref()
-                                        .map_or("Off · message text stays hidden", |f| f.status),
-                                )
+                                        .map_or("Off · message text stays hidden", |f| f.status)
+                                })
                                 .size(12.)
                                 .color(theme::MUTED),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if ui.small_button("Preview").clicked() {
+                                    if ui
+                                        .add_enabled(
+                                            !smart::quiet(self.config.smart_mode),
+                                            egui::Button::new("Preview").small(),
+                                        )
+                                        .clicked()
+                                    {
                                         self.set_view(ctx, ViewMode::Compact);
                                         self.banner.push("Momo preview", ctx.input(|i| i.time));
                                     }
@@ -1753,53 +1837,59 @@ impl MomoApp {
                             .changed();
                     })
                 }
-                SettingsTab::Profiles => card(ui, "Saved profiles", theme::CHART[1], |ui| {
-                    let mut activate_id: Option<String> = None;
-                    for p in &self.profiles.profiles {
-                        ui.horizontal(|ui| {
-                            let active = p.id == self.profiles.active_id;
-                            let (dot, _) =
-                                ui.allocate_exact_size(Vec2::splat(12.), egui::Sense::hover());
-                            ui.painter().circle_filled(
-                                dot.center(),
-                                4.,
-                                if active {
-                                    theme::PINK
-                                } else {
-                                    Color32::from_gray(82)
-                                },
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&p.name)
-                                        .font(theme::heading(14.))
-                                        .color(if active { theme::PINK } else { theme::TEXT }),
-                                )
-                                .truncate(),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.button("Apply").clicked() {
-                                        activate_id = Some(p.id.clone());
-                                    }
-                                },
-                            );
-                        });
-                    }
-                    if let Some(id) = activate_id {
-                        self.activate_profile(&id);
-                    }
-                    ui.separator();
-                    ui.label("Save current configuration as profile:");
-                    ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut self.new_profile_name);
-                        if ui.button("Save Profile").clicked() {
-                            let name = self.new_profile_name.clone();
-                            self.save_current_as_profile(name);
-                        }
+                SettingsTab::Profiles => {
+                    card(ui, "Smart mode", theme::CHART[0], |ui| {
+                        let discharging = self.discharging();
+                        changed |= smart::controls(ui, &mut self.config.smart_mode, discharging);
                     });
-                }),
+                    card(ui, "Saved profiles", theme::CHART[1], |ui| {
+                        let mut activate_id: Option<String> = None;
+                        for p in &self.profiles.profiles {
+                            ui.horizontal(|ui| {
+                                let active = p.id == self.profiles.active_id;
+                                let (dot, _) =
+                                    ui.allocate_exact_size(Vec2::splat(12.), egui::Sense::hover());
+                                ui.painter().circle_filled(
+                                    dot.center(),
+                                    4.,
+                                    if active {
+                                        theme::PINK
+                                    } else {
+                                        Color32::from_gray(82)
+                                    },
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&p.name)
+                                            .font(theme::heading(14.))
+                                            .color(if active { theme::PINK } else { theme::TEXT }),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("Apply").clicked() {
+                                            activate_id = Some(p.id.clone());
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                        if let Some(id) = activate_id {
+                            self.activate_profile(&id);
+                        }
+                        ui.separator();
+                        ui.label("Save current configuration as profile:");
+                        ui.horizontal(|ui| {
+                            ui.text_edit_singleline(&mut self.new_profile_name);
+                            if ui.button("Save Profile").clicked() {
+                                let name = self.new_profile_name.clone();
+                                self.save_current_as_profile(name);
+                            }
+                        });
+                    });
+                }
             });
 
         if changed {
@@ -1828,13 +1918,16 @@ impl eframe::App for MomoApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_tray(ctx);
-        if self.visible && self.config.show_notifications {
-            self.feed
-                .get_or_insert_with(|| crate::notices::Feed::start(ctx));
-        } else {
-            if self.feed.take().is_some() || !self.visible {
-                self.banner.clear();
+        let instant = std::time::Instant::now();
+        if self.timer.tick(instant) {
+            if self.timer.sound {
+                crate::chime::ring();
             }
+            self.alarm_until = ctx.input(|i| i.time) + 9.;
+            self.banner.clear();
+        }
+        if self.timer.running() {
+            ctx.request_repaint_after(self.timer.remaining(instant));
         }
         if self.hide_after_init {
             self.frames_rendered += 1;
@@ -1848,6 +1941,8 @@ impl eframe::App for MomoApp {
         }
         let start_media = || crate::media::Media::start(ctx.clone());
         if !self.visible {
+            self.feed = None;
+            self.banner.clear();
             update_media(&mut self.media, false, false, start_media);
             return;
         }
@@ -1890,7 +1985,10 @@ impl eframe::App for MomoApp {
             self.position = None;
         }
         let was_covered = self.covered;
-        let enabled = self.config.auto_hide_fullscreen;
+        let selected = self.config.smart_mode;
+        let enabled = self.config.auto_hide_fullscreen
+            || selected == SmartMode::Auto
+            || smart::quiet(selected);
         if !enabled {
             self.covered = false;
             self.next_cover = 0.;
@@ -1916,8 +2014,20 @@ impl eframe::App for MomoApp {
         if self.covered && self.view != ViewMode::Compact {
             self.set_view(ctx, ViewMode::Compact);
         }
+        if !self.covered {
+            self.collect(now);
+        }
+        let mode = smart::resolve(selected, self.covered, self.discharging());
+        let quiet = smart::quiet(mode);
+        if self.config.show_notifications && !quiet {
+            self.feed
+                .get_or_insert_with(|| crate::notices::Feed::start(ctx));
+        } else if self.feed.take().is_some() || quiet {
+            self.banner.clear();
+        }
         if let Some(feed) = &mut self.feed {
-            let eligible = banner_eligible(self.view, self.covered, &self.charge, now);
+            let eligible = (self.covered || !self.timer.done() || now >= self.alarm_until)
+                && banner_eligible(self.view, self.covered, &self.charge, now);
             feed.poll(&mut self.banner, now, eligible);
         }
         let hide = platform::suppress(enabled, self.covered, self.banner.active(now));
@@ -1948,15 +2058,17 @@ impl eframe::App for MomoApp {
             ctx.request_repaint();
         }
         // Leave the event loop alive to receive banners without mapping or focusing a new window.
-        let wants_media = self.view == ViewMode::Popup
-            || (self.view == ViewMode::Compact && self.config.compact_music);
+        let wants_media = mode != SmartMode::Presentation
+            && (self.view == ViewMode::Popup
+                || (self.view == ViewMode::Compact
+                    && self.config.compact_music
+                    && mode == SmartMode::Off));
         update_media(&mut self.media, !hide, wants_media, start_media);
         if hide {
             self.hover_since = None;
             return;
         }
         let dt = (now - self.previous_frame.replace(now).unwrap_or(now)).clamp(0., 0.08) as f32;
-        self.collect(now);
         self.mix = smooth((now - self.sample_at) as f32 / 0.32);
         if hover {
             self.hover_since.get_or_insert(now);
@@ -1974,6 +2086,9 @@ impl eframe::App for MomoApp {
             && hover
             && !self.covered
             && !self.banner.active(now)
+            && !self.timer.done()
+            && !quiet
+            && mode != SmartMode::Work
             && self.config.hover_to_expand
             && !self.hover_blocked
             && !ctx.input(|i| i.pointer.any_down())
@@ -1983,7 +2098,8 @@ impl eframe::App for MomoApp {
         }
         self.focused = focus;
         let bat = &self.raw.battery;
-        let pop = !self.covered
+        let pop = !self.timer.done()
+            && !self.covered
             && !self.banner.active(now)
             && !self.history.0.is_empty()
             && self.charge.update(
@@ -2010,10 +2126,16 @@ impl eframe::App for MomoApp {
             );
         let pet = cute && self.companion.happy(now);
         let greeting = animate_face && compact && self.hover_since.is_some_and(|t| now - t < 0.65);
-        let mood = crate::companion::resolve(base, resting, music.is_some(), pop, pet || greeting);
+        let mood = crate::companion::resolve(
+            base,
+            resting,
+            music.is_some(),
+            pop,
+            pet || greeting || self.timer.done(),
+        );
         self.face_mood = mood;
         let mut bubble = None;
-        if compact && cute && self.config.speech_bubbles {
+        if mode == SmartMode::Off && compact && cute && self.config.speech_bubbles {
             let signal = if mood == Mood::Happy { base } else { mood };
             self.companion.observe(now, signal, music.is_some(), night);
             bubble = self.companion.bubble(now);
@@ -2029,7 +2151,7 @@ impl eframe::App for MomoApp {
         self.beat.step(music.unwrap_or_default(), dt, 24., 0.76);
         if music.is_some() {
             let since = self.music_since.get_or_insert(now);
-            if self.view == ViewMode::Compact && hover && !pop {
+            if self.view == ViewMode::Compact && hover && !pop && !self.timer.active() {
                 if ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Middle)) {
                     *since = if self.music_pill { now - 7. } else { now };
                 }
@@ -2069,6 +2191,14 @@ impl eframe::App for MomoApp {
             bubble = None;
         }
         let target = match self.view {
+            ViewMode::Compact if self.timer.active() && !notice && !pop => {
+                bubble = None;
+                if self.timer.done() {
+                    Vec2::new(282., 56.)
+                } else {
+                    Vec2::new(if self.config.show_mascot { 194. } else { 158. }, 44.)
+                }
+            }
             ViewMode::Compact if notice => Vec2::new((pill + 54.).clamp(320., 490.), 64.),
             ViewMode::Compact => Vec2::new(
                 baseline + if bubble.is_some() { extra } else { 0. },
@@ -2076,7 +2206,7 @@ impl eframe::App for MomoApp {
             ),
             ViewMode::Popup => {
                 let limit = (screen.height() * 0.8).clamp(494., 680.);
-                Vec2::new(482., self.page_heights[self.music_page as usize].min(limit))
+                Vec2::new(482., self.page_heights[self.page_index].min(limit))
             }
             ViewMode::Settings => Vec2::new(520., self.settings_height),
         }
@@ -2196,10 +2326,11 @@ impl eframe::App for MomoApp {
             self.mix < 1.
                 || pop
                 || notice
+                || (self.timer.done() && now < self.alarm_until)
                 || alert.is_some()
                 || (animate_face && self.motion.face.active),
             animate_face,
-            self.config.battery_saver,
+            self.config.battery_saver || smart::saver(mode),
         );
         let ms = if animate_face {
             self.motion.face.wake_ms(now, ms)

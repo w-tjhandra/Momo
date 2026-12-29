@@ -33,6 +33,25 @@ All frontends use `momo-core`. The animated island, music controls and notificat
 
 ## Installation
 
+### Prebuilt packages
+
+Download the artifact for your OS from a successful [CI run](https://github.com/w-tjhandra/Momo/actions/workflows/ci.yml) that includes the packaging steps. GitHub requires a login for artifact downloads. Extract the outer Actions ZIP first. Verify the files **before** running them. Checksums catch damaged downloads; they do not authenticate the publisher.
+
+**Linux x86-64:** from the extracted download directory:
+
+```bash
+sha256sum -c SHA256SUMS-linux
+tar -xzf momo-linux-x86_64.tar.gz
+cd momo-linux-x86_64
+bash install-linux.sh
+```
+
+This installs the standalone app and CLI for your user without compiling Rust. Quit Momo before updating, then rerun the installer from the new archive. It refuses to overwrite files it does not manage. **If you installed from source, keep using `bash install.sh --app-only` to update the standalone app**, or repeat your original Plasma install command.
+
+To remove the prebuilt installation, disable **Start Momo at login** first, quit Momo and run `bash install-linux.sh --uninstall` from the extracted folder. Preferences and modified files are preserved. The native Plasma plugin depends on the distribution's Qt build; use the source installer for Plasma. If the loader reports a missing GLIBC version, build locally instead.
+
+**Windows x86-64:** compare `Get-FileHash .\momo-setup-x86_64.exe -Algorithm SHA256` with `SHA256SUMS-windows`. Run the unsigned installer for a per-user installation under `%LOCALAPPDATA%\Programs\Momo`. Open **Momo System Monitor** from Start. Quit the app and CLI before updating. Use Windows **Installed apps** to uninstall. For portable use, verify and extract `momo-windows-x86_64.zip` instead. Both options preserve settings under `%APPDATA%\Momo`.
+
 ### Get the source
 
 For a source build, install Git and a current stable [Rust toolchain](https://rustup.rs/). Run the following once, then use the instructions for your platform from the repository root.
@@ -76,7 +95,7 @@ mkdir -p "$apps"
 
 ### Windows 10 and 11
 
-If you have an archive, extract it to a permanent folder and double-click **`momo-app.exe`**. `momo.exe` is the terminal client. Build artifacts are available on successful [GitHub Actions runs](https://github.com/w-tjhandra/Momo/actions/workflows/ci.yml) while retained. Downloading them requires a GitHub login.
+For a portable install, extract the inner ZIP to a permanent folder and double-click **`momo-app.exe`**. `momo.exe` is the terminal client.
 
 To build locally, use Rust stable for MSVC and Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK. In PowerShell:
 
@@ -102,7 +121,7 @@ The island starts seven logical pixels below the top of the primary display. The
 | Click the expanded face, mood title or collapse button, or press `Esc` | Collapse the card. Clicking elsewhere also works unless pinned. |
 | Click **Pin open** | Keep the card expanded when focus moves elsewhere. **Always on top** controls stacking instead. |
 | Click a sensor group, then its stars | Pin individual readings to the pill. Clear all stars to restore the summary. |
-| Click **System** or **Music**, use the chevrons, or press `←` / `→` | Switch pages while the card has focus. |
+| Click **System**, **Music** or **Focus**, use the chevrons, or press `←` / `→` | Switch pages while the card has focus. |
 | Drag the pill or expanded title in Floating mode | Reposition the monitor. |
 | Use the tray menu | Show or hide the island, or open Settings. To exit, use **Quit Momo** in Settings. |
 
@@ -140,6 +159,22 @@ The animated personas can nap after 90 seconds of inactivity when calm, compact 
 
 CPU usage from 40% gives a busy expression unless a higher-priority condition applies. Discharging below 20% triggers a low-battery reaction. A transition to charging shows a 2.5-second pop. Watts appear only if reported by the battery; they are not the charger's rated output.
 
+### Smart profiles
+
+![Smart mode set to Auto, with Work active above the separate list of saved sensor profiles](docs/screenshots/smart-profiles.png)
+
+Open **Settings → Profiles → Smart mode**. These temporary rules are separate from the saved sensor profiles underneath. **Off** is the default. Switching back to Off restores your configured behavior without changing pinned sensors, polling intervals or thresholds.
+
+| Mode | What changes |
+| --- | --- |
+| Auto | Fullscreen on the primary display takes priority (Gaming), then a discharging battery (Battery), otherwise Work. The active choice is shown in Profiles. |
+| Work | Keep the compact pill on metrics and expand by click rather than hover. Music controls remain available in the card. |
+| Gaming | Hide during fullscreen, pause Momo notifications and hover expansion, and use battery saver rendering. |
+| Presentation | Hide during fullscreen, disable hover expansion, stop the Momo notification listener and hide music details even on the Music page. |
+| Battery | Use battery saver rendering while keeping manual access to the Music page. |
+
+All active modes suppress speech bubbles and compact song titles. Auto, Gaming and Presentation enforce fullscreen hiding even if the General switch is off. Auto treats fullscreen video like a game; it does not inspect process names, window titles or screen content. Battery switching relies on available battery telemetry. **Presentation is manual** and does not mute other apps or system notifications. Use the OS Do Not Disturb setting for screen sharing.
+
 ### Fullscreen, tray and privacy
 
 **Hide over fullscreen apps** is on by default. It hides the island when the foreground game or video fills the primary display. If notifications are enabled, a temporary click-through banner can appear without opening the full card. Manually hiding Momo from the tray stops the listener instead.
@@ -151,9 +186,17 @@ Windows checks foreground bounds. X11 uses EWMH fullscreen state, and KDE Plasma
 - **Privacy and compatibility:** Linux requests a filtered session-bus monitor for freedesktop Notify calls. The bus delivers the call including its payload; Momo reads only the app-name argument. Native notification suppression (including Do Not Disturb) may not suppress these calls. Windows requests UserNotificationListener access and displays a generic Windows label, not message text. The portable EXE may lack the required package identity or capability; check the status under Notifications. No bypass is attempted. Momo does not save notification history, replace the notification daemon, or dismiss native notifications.
 - Linux prefers X11 or XWayland for absolute placement. Desktop panels and tiling rules may adjust the requested position. On native Wayland the compositor controls placement and stacking; use its window rules if necessary. Tray actions require a StatusNotifier host.
 
+## Focus timer
+
+Open the pill and select **Focus**. Choose 15, 25 or 50 minutes, or click the minute field and type a value from 1 to 180. Press Enter, then **Start**. Click the header to collapse the card. The pill shows time remaining instead of rotating through music and metrics. Sensor collection continues.
+
+Click the countdown to **Pause**, **Resume** or **Reset**. When time runs out, Momo holds a ringing clock and the pill stays on **Time’s up!** until dismissed. Click the finished pill to dismiss, or use **Again** on the Focus page to repeat the session. Fullscreen hiding still applies. The timer runs locally while Momo is open; quitting cancels the session.
+
+Turn off **Alarm sound** for a visual-only timer. This setting and the selected duration last for the current app session. Windows uses the system Beep function. Linux tries `paplay`, `pw-play`, then `aplay`; without a working audio player the visual reminder still works.
+
 ## Now Playing
 
-Click the pill to open the page matching its current content. Use **← / →** on the focused card, the on-screen chevrons or the **System** and **Music** tabs to slide between pages. System keeps its charts, sensor groups and profile selector. Music has its own wide visualizer, cover, title, transport controls and timeline. The card resizes for each page. With no compatible player, Music displays a waiting message.
+Click the pill to open the page matching its current content. Use **← / →** on the focused card, the on-screen chevrons or the **System**, **Music** and **Focus** tabs to slide between pages. System keeps its charts, sensor groups and profile selector. Music has its own wide visualizer, cover, title, transport controls and timeline. The card resizes for each page. With no compatible player, Music displays a waiting message.
 
 ### Local lyrics and artwork
 
@@ -230,11 +273,12 @@ The standalone app reads these optional keys from the shared `config.json` (defa
   "speech_bubbles": true,
   "sleep_after_secs": 90,
   "battery_saver": false,
+  "smart_mode": "off",
   "auto_hide_fullscreen": true
 }
 ```
 
-`ui_mode` accepts `island` or `floating`.
+`ui_mode` accepts `island` or `floating`. `smart_mode` accepts `off`, `auto`, `work`, `gaming`, `presentation` or `battery`.
 
 ## Sensor Support Notes
 
@@ -263,6 +307,23 @@ cargo build --locked --release --workspace
 make -C qml-plugin  # optional, Linux with Qt 6
 ```
 
+### Release checks
+
+From a Git checkout with Python 3.11+, build the release binaries first. Linux packaging requires the compiled Qt plugin. Windows packaging requires NSIS 3 (`makensis` on PATH or `MAKENSIS` set to its location).
+
+```bash
+python3 packaging/release.py linux
+# On a Windows build host use: python packaging/release.py windows
+# For an existing MSVC cross-build on Linux:
+python3 packaging/release.py windows --bin-dir target/x86_64-pc-windows-msvc/release
+```
+
+The packager checks portable archive contents against the build inputs and places archives, installer and checksums beside the binaries. CI tests installation, upgrade and removal before uploading artifacts. It does not publish a GitHub Release.
+
+For an extended Linux GUI test, install Xvfb, `dbus-run-session` and `python-xlib`. Run `python3 packaging/soak.py --idle 600 --cycles 1200 > target/soak.json` from the repository root. The test uses a private display, bus and configuration. It samples process CPU (100% = one logical core), RSS, open file descriptors and thread counts while alternating between the pill and Settings. Software rendering is not representative of desktop GPU usage. Compare settled samples, not a single peak.
+
+Before publishing, verify the checksums on clean machines, test sleep and wake, check startup, upgrade and removal with existing user settings, and test fullscreen with a real game. Sign the Windows installer before distributing it as a signed build and regenerate its checksum after signing.
+
 ### Project structure
 
 ```text
@@ -284,9 +345,9 @@ Momo/
 
 ## Uninstall
 
-Quit Momo first. On Linux, run `bash uninstall.sh` from the checkout. This removes the user binaries, launcher, Momo-managed autostart entry and Plasma integration. It also prompts for sudo if the system QML plugin is installed. The script leaves your configuration and media files in place.
+For **source installs**, quit Momo first. On Linux, run `bash uninstall.sh` from the checkout. This removes the user binaries, launcher, Momo-managed autostart entry and Plasma integration. It also prompts for sudo if the system QML plugin is installed. The script leaves your configuration and media files in place.
 
-On Windows, disable **Start Momo at login**, quit the app and remove the portable files. Keep the config directory if you want to reuse your preferences.
+For portable Windows copies, disable **Start Momo at login**, quit the app and remove the portable files. Keep the config directory if you want to reuse your preferences.
 
 ## License
 

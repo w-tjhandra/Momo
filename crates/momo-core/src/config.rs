@@ -160,11 +160,25 @@ impl From<String> for Persona {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmartMode {
+    Auto,
+    Work,
+    Gaming,
+    Presentation,
+    Battery,
+    #[default]
+    #[serde(other)]
+    Off,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineConfig {
     pub update_interval_ms: u64,
     pub battery_saver: bool,
+    pub smart_mode: SmartMode,
     pub memory_unit: MemoryUnit,
     pub merge_family_metrics: bool,
     pub metric_order: Vec<String>,
@@ -300,6 +314,7 @@ impl Default for EngineConfig {
         Self {
             update_interval_ms: 2000,
             battery_saver: false,
+            smart_mode: SmartMode::default(),
             memory_unit: MemoryUnit::GiB,
             merge_family_metrics: true,
             metric_order: vec![
@@ -552,6 +567,27 @@ pub fn save_config(cfg: &EngineConfig) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smart_mode_roundtrips_lowercase() {
+        for name in ["off", "auto", "work", "gaming", "presentation", "battery"] {
+            let cfg: EngineConfig =
+                serde_json::from_value(serde_json::json!({"smart_mode": name})).unwrap();
+            assert_eq!(serde_json::to_value(cfg).unwrap()["smart_mode"], name);
+        }
+    }
+
+    #[test]
+    fn smart_mode_defaults_off_for_legacy_and_unknown_values() {
+        for raw in [
+            r#"{"update_interval_ms":750}"#,
+            r#"{"smart_mode":"future","update_interval_ms":750}"#,
+        ] {
+            let cfg: EngineConfig = serde_json::from_str(raw).unwrap();
+            assert_eq!(cfg.update_interval_ms, 750);
+            assert_eq!(serde_json::to_value(cfg).unwrap()["smart_mode"], "off");
+        }
+    }
 
     #[test]
     fn unknown_persona_preserves_other_settings() {
