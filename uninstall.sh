@@ -14,6 +14,7 @@ fi
 rm -f "$HOME/.local/bin/momo"
 rm -f "$HOME/.local/bin/momo-app"
 rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/momo-app.desktop"
+rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/momo-app.svg"
 rm -f "$HOME/.config/environment.d/60-momo.conf"
 rm -f "$HOME/.config/plasma-workspace/env/momo.sh"
 

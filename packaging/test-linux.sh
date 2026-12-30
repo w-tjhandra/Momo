@@ -8,6 +8,7 @@ export HOME="$root/Momo test home"
 export XDG_DATA_HOME="$HOME/user data" XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache" XDG_STATE_HOME="$HOME/.local/state"
 bin=$HOME/.local/bin
 entry=$XDG_DATA_HOME/applications/momo-app.desktop
+icon=$XDG_DATA_HOME/icons/hicolor/scalable/apps/momo-app.svg
 prefs=$XDG_CONFIG_HOME/momo/config.json
 mkdir -p "${prefs%/*}"
 printf '%s\n' '{}' > "$prefs"
@@ -20,6 +21,8 @@ check_install() {
     [[ $("$bin/momo" config-path) == "$prefs" ]]
     "$bin/momo-app" --print-desktop-entry > "$root/expected"
     cmp "$root/expected" "$entry"
+    grep -Fxq 'Icon=momo-app' "$entry"
+    cmp "$archive/plasmoid/contents/icons/momo.svg" "$icon"
     grep -Fxq "Exec=\"$bin/momo-app\"" "$entry"
     [[ $(<"$prefs") == '{}' ]]
 }
@@ -43,7 +46,7 @@ fail_install() {
     rm "$HOME/injected"
 }
 fail_install
-[[ ! -e $bin/momo && ! -e $bin/momo-app && ! -e $entry && ! -e $receipt ]]
+[[ ! -e $bin/momo && ! -e $bin/momo-app && ! -e $entry && ! -e $icon && ! -e $receipt ]]
 run
 check_install
 # Keep the original inodes alive to detect in-place writes on upgrade.
@@ -59,12 +62,13 @@ run
 check_install
 [[ ! $bin/momo -ef $root/old-cli && ! $bin/momo-app -ef $root/old-app ]]
 run --uninstall
-[[ ! -e $bin/momo && ! -e $bin/momo-app && ! -e $entry ]]
+[[ ! -e $bin/momo && ! -e $bin/momo-app && ! -e $entry && ! -e $icon ]]
 [[ $(<"$prefs") == '{}' ]]
 run --uninstall
 # A broken build must not leave an untracked app blocking the next install.
 broken=$root/broken
-mkdir -p "$broken/licenses"
+mkdir -p "$broken/licenses" "$broken/plasmoid/contents/icons"
+cp "$archive/plasmoid/contents/icons/momo.svg" "$broken/plasmoid/contents/icons/momo.svg"
 cp "$archive"/{momo,LICENSE,install-linux.sh} "$broken/"
 printf '#!/bin/sh\nexit 1\n' > "$broken/momo-app"
 if bash "$broken/install-linux.sh"; then exit 1; fi

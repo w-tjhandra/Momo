@@ -28,6 +28,18 @@ use app::MomoApp;
 use eframe::egui;
 use std::env;
 
+fn app_icon(size: u32) -> egui::IconData {
+    let image = image::load_from_memory(include_bytes!("../assets/momo.png"))
+        .expect("embedded Momo icon")
+        .thumbnail(size, size)
+        .into_rgba8();
+    egui::IconData {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
+    }
+}
+
 fn main() -> eframe::Result {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -70,6 +82,7 @@ fn main() -> eframe::Result {
     let config = momo_core::load_config();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Momo")
+        .with_icon(app_icon(128))
         .with_inner_size([360.0, 44.0])
         .with_min_inner_size([64.0, 12.0])
         .with_decorations(decorated)

@@ -1,12 +1,29 @@
-# Momo
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="crates/momo-app/assets/momo-dark.svg">
+    <img alt="Momo" width="280" src="crates/momo-app/assets/momo-light.svg">
+  </picture>
+</h1>
 
-A Rust system monitor for **Windows 10/11 and Linux**. Momo puts live readings in a small pill at the top of your screen. Click a reading to see the last minute of activity, find the sensor that triggered a warning, or switch to music controls.
+**Momo is a desktop system monitor for Windows 10/11 and Linux.** Keep CPU load, memory use and temperature in a small strip at the top of your screen. Click it to see the last minute of activity, check which sensor crossed a limit, control music or start a focus timer.
+
+[Install](#installation) · [First steps](#first-steps) · [Controls](#controls) · [CLI](#cli-usage) · [Settings](#shared-configuration) · [Troubleshooting](#troubleshooting) · [Development](#development)
 
 | System readings | Now playing |
 | :---: | :---: |
 | ![Cool persona with CPU usage, RAM usage, temperature and clock](docs/screenshots/pill.png) | ![Cute persona with headphones, local cover art and output levels](docs/screenshots/playing.png) |
 
-[Install](#installation) · [Controls](#controls) · [Alerts](#smart-alerts) · [Personas](#personas) · [Music and lyrics](#now-playing) · [CLI](#cli-usage) · [Configuration](#shared-configuration) · [Troubleshooting](#troubleshooting)
+## Quick start
+
+| I want to… | Start here |
+| --- | --- |
+| Use the desktop app on Windows | [Install or run the portable app](#windows-x86-64), then open **Momo System Monitor** or run `momo-app.exe`. |
+| Use the desktop app on Linux | [Install the Linux package](#linux-x86-64), then open **Momo System Monitor** from the application menu. |
+| Add Momo to a KDE panel | [Build the Plasma 6 widget](#linux-desktop), then choose **Add Widgets → Momo**. |
+| Monitor from a terminal | Run `momo status` for a snapshot or `momo watch 1000` for live updates. See [CLI usage](#cli-usage). |
+| Add readings to an existing bar | Follow the setup guide for [Waybar](integrations/waybar/), [Polybar](integrations/polybar/) or [XFCE GenMon](integrations/xfce-genmon/). |
+
+The desktop app (`momo-app`), terminal client (`momo`) and Plasma widget share the same Rust sensor engine. You can run the CLI on its own. The following screenshots show the standalone app.
 
 ## Screenshots
 
@@ -18,39 +35,51 @@ A Rust system monitor for **Windows 10/11 and Linux**. Momo puts live readings i
 </tr>
 </table>
 
-Screenshots show the Linux standalone app. The Music page uses a local test track, artwork and timed text. Sensor availability and window placement vary by hardware and desktop.
+## First steps
 
-## Choose a frontend
+1. **Choose your readings.** Click the compact strip (the pill), open **System** and expand a group. Click a star beside a reading to keep it in the pill. Clear all stars to restore the automatic summary.
+2. **Set a warning.** Right-click the pill, choose **Limits** and set a threshold for a sensor you can see. [Smart alerts](#smart-alerts) show the reading and the limit together.
+3. **Make it stay visible.** The pill shrinks to a small tab after three seconds by default. Hover over the tab to bring it back, or select **Settings → Visibility → Always visible**. For a draggable window, enable **General → Floating**.
+4. **Try another page.** Start playback in a [compatible player](#player-support-and-controls) and choose **Music**, or open [Focus](#focus-timer) for a timed session. Press `Esc` to collapse the card.
 
-| Use case | Frontend | Where it runs |
-| --- | --- | --- |
-| Top-center Living Notch or draggable monitor | `momo-app` / `momo-app.exe` | Linux desktops and Windows 10/11 |
-| Native panel widget | [Plasmoid](plasmoid/) and [Qt 6 plugin](qml-plugin/) | KDE Plasma 6 |
-| Terminal monitoring and JSON | `momo` / `momo.exe` | Linux and Windows |
-| Existing desktop bar | [Waybar](integrations/waybar/), [Polybar](integrations/polybar/) or [XFCE GenMon](integrations/xfce-genmon/) | Linux |
-
-All frontends use `momo-core`. The animated island, music controls and notification banners belong to the standalone app. You can use the CLI without running the island.
+You can also [change Momo’s appearance](#personas), [automate fullscreen behavior](#smart-profiles), [add local lyrics](#local-lyrics-and-artwork) or [review notification privacy](#fullscreen-tray-and-privacy).
 
 ## Installation
 
 ### Prebuilt packages
 
-Download the artifact for your OS from a successful [CI run](https://github.com/w-tjhandra/Momo/actions/workflows/ci.yml) that includes the packaging steps. GitHub requires a login for artifact downloads. Extract the outer Actions ZIP first. Verify the files **before** running them. Checksums catch damaged downloads; they do not authenticate the publisher.
+Open a successful [CI workflow run](https://github.com/w-tjhandra/Momo/actions/workflows/ci.yml) for the revision you want. Sign in to GitHub, download the matching **Artifact** and extract the outer ZIP. The workflow retains artifacts for 14 days. If the download has expired, [build from source](#get-the-source).
 
-**Linux x86-64:** from the extracted download directory:
+Run the checks below from the extracted folder. Stop if a checksum differs. A matching checksum helps detect a damaged download but cannot verify the publisher.
 
-```bash
-sha256sum -c SHA256SUMS-linux
-tar -xzf momo-linux-x86_64.tar.gz
-cd momo-linux-x86_64
-bash install-linux.sh
+#### Windows x86-64
+
+Download **`momo-windows-x86_64`**. In PowerShell, compare each file you plan to use with the matching line in the checksum file.
+
+```powershell
+Get-Content .\SHA256SUMS-windows
+Get-FileHash .\momo-setup-x86_64.exe, .\momo-windows-x86_64.zip -Algorithm SHA256
 ```
 
-This installs the standalone app and CLI for your user without compiling Rust. Quit Momo before updating, then rerun the installer from the new archive. It refuses to overwrite files it does not manage. **If you installed from source, keep using `bash install.sh --app-only` to update the standalone app**, or repeat your original Plasma install command.
+- **Installer** — Run `momo-setup-x86_64.exe` and open **Momo System Monitor** from Start. The installer is unsigned and installs for the current user under `%LOCALAPPDATA%\Programs\Momo`.
+- **Portable** — Extract `momo-windows-x86_64.zip` to a permanent folder. Double-click `momo-app.exe` for the desktop app or run `.\momo.exe status` in PowerShell.
 
-To remove the prebuilt installation, disable **Start Momo at login** first, quit Momo and run `bash install-linux.sh --uninstall` from the extracted folder. Preferences and modified files are preserved. The native Plasma plugin depends on the distribution's Qt build; use the source installer for Plasma. If the loader reports a missing GLIBC version, build locally instead.
+Both options use the same settings in `%APPDATA%\Momo`.
 
-**Windows x86-64:** compare `Get-FileHash .\momo-setup-x86_64.exe -Algorithm SHA256` with `SHA256SUMS-windows`. Run the unsigned installer for a per-user installation under `%LOCALAPPDATA%\Programs\Momo`. Open **Momo System Monitor** from Start. Quit the app and CLI before updating. Use Windows **Installed apps** to uninstall. For portable use, verify and extract `momo-windows-x86_64.zip` instead. Both options preserve settings under `%APPDATA%\Momo`.
+#### Linux x86-64
+
+Download **`momo-linux-x86_64`**. Verify the archive before extracting it.
+
+```bash
+sha256sum -c SHA256SUMS-linux &&
+  tar -xzf momo-linux-x86_64.tar.gz &&
+  cd momo-linux-x86_64 &&
+  bash install-linux.sh
+```
+
+Open **Momo System Monitor** from the application menu. To check the sensors in a terminal, run `~/.local/bin/momo status`. The installer adds both binaries, the desktop entry and the Momo icon for your user. Keep the extracted installer for [removal](#uninstall).
+
+The installer refuses to replace unmanaged or modified files. If you installed from source, repeat your original source install command. For the native Plasma widget or a missing GLIBC version, [build locally](#linux-desktop).
 
 ### Get the source
 
@@ -85,17 +114,23 @@ For Plasma, add `qt6-base qt6-declarative` on Arch or `qt6-base-dev qt6-declarat
 
 Open **Momo System Monitor** from your desktop application menu. It runs independently of the terminal. The installer places both binaries in `~/.local/bin` and writes an absolute path to the launcher. If your shell cannot find `momo`, try `~/.local/bin/momo status`.
 
-For an unpacked Linux binary, run this from its permanent directory to create a launcher without building from source:
+<details>
+<summary>Manual launcher for an unpacked Linux archive</summary>
+
+Run these commands from the extracted archive in its permanent location. The launcher points to this copy of the executable.
 
 ```bash
-apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-mkdir -p "$apps"
-./momo-app --print-desktop-entry > "$apps/momo-app.desktop"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+mkdir -p "$data/applications"
+install -Dm644 plasmoid/contents/icons/momo.svg "$data/icons/hicolor/scalable/apps/momo-app.svg"
+./momo-app --print-desktop-entry > "$data/applications/momo-app.desktop"
 ```
+
+</details>
 
 ### Windows 10 and 11
 
-For a portable install, extract the inner ZIP to a permanent folder and double-click **`momo-app.exe`**. `momo.exe` is the terminal client.
+For a ready-to-run copy, see [Windows x86-64](#windows-x86-64).
 
 To build locally, use Rust stable for MSVC and Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK. In PowerShell:
 
@@ -108,7 +143,16 @@ cargo build --locked --release --workspace
 
 Right-click the pill and enable **General → Start Momo at login**. This is off by default. Linux uses per-user XDG autostart; Windows uses the current user's Run entry. The option follows the executable path, so disable it before moving a portable copy. Quitting does not disable startup.
 
-To update, choose **Quit Momo → Confirm quit** first. For a source install, run `git pull --ff-only` from a clean checkout and repeat your original install or build command. For a portable install, replace the binaries in the same directory. Reopen Momo from the launcher. Updating does not require deleting your settings.
+To update, select **Quit Momo → Confirm quit** and stop any running CLI streams. Use the same method you used for installation.
+
+| Installation | Update |
+| --- | --- |
+| Linux package | Verify and extract the new archive, then run its `bash install-linux.sh`. |
+| Windows installer | Verify and run the new installer. |
+| Portable | Replace the binaries in the same directory. |
+| Source | From a clean checkout, run `git pull --ff-only` and repeat your original install or build command. |
+
+Reopen Momo from the launcher. Your settings stay in the [configuration directory](#shared-configuration).
 
 ## Controls
 
@@ -206,7 +250,7 @@ Turn off **Alarm sound** for a visual-only timer. This setting and the selected 
 
 ## Now Playing
 
-Click the pill to open the page matching its current content. Use **← / →** on the focused card, the on-screen chevrons or the **System**, **Music** and **Focus** tabs to slide between pages. System keeps its charts, sensor groups and profile selector. Music has its own wide visualizer, cover, title, transport controls and timeline. The card resizes for each page. With no compatible player, Music displays a waiting message.
+Start playback, expand Momo and select **Music**. The card shows the current track, cover, output levels and playback controls. Drag the timeline to seek if the player supports it. If the page keeps waiting, check [player support](#player-support-and-controls).
 
 ### Local lyrics and artwork
 
@@ -243,6 +287,8 @@ A minimal UTF-8 `.lrc` file for testing synchronization:
 
 ## CLI Usage
 
+Use `momo` if it is on your PATH, `~/.local/bin/momo` after a Linux user install, or `.\momo.exe` from the Windows application folder. Intervals are in milliseconds. Press `Ctrl+C` to stop a live stream.
+
 ```bash
 momo status          # One-line bar + detailed metrics
 momo watch 1000      # Live terminal monitor
@@ -256,7 +302,19 @@ momo json            # Export formatted compact & popup JSON
 momo config-path     # Print shared config.json location
 ```
 
-Add `--default` to any command to ignore `config.json` and use built-in defaults.
+For example, `momo bar --once` prints one line. The fields depend on your hardware and settings.
+
+```text
+CPU: 12% · 0.8GHz · 48°C  |  RAM: 39%  |  TEMP: 43°C  |  BAT: 52% · 20.7W  |  NET: ↓0B · ↑0B  |  DSK: R:0B · W:0B
+```
+
+For scripts, `momo json` returns one snapshot with `compact_items` and `popup_groups`. Use `momo stream 2000` for one JSON object every two seconds. With [jq](https://jqlang.org/) installed, this prints each compact reading on its own line.
+
+```bash
+momo json | jq -r '.compact_items[] | "\(.label)  \(.value)"'
+```
+
+Run `momo status --default` to compare built-in settings with your saved configuration without editing files.
 
 ## Shared Configuration
 
@@ -265,10 +323,16 @@ Add `--default` to any command to ignore `config.json` and use built-in defaults
 - Profiles are stored alongside `config.json` as `profiles.json`.
 - Settings are saved immediately. The CLI and bar modes read shared sensor settings. Login startup is an OS preference, not a JSON key.
 
+To change how often Momo samples sensors, set `update_interval_ms` in `config.json`. The default is 2,000 ms and the supported range is 500–10,000 ms. Quit Momo before editing the file manually, then reopen it.
+
+<details>
+<summary>Configuration keys and default values</summary>
+
 The standalone app reads these optional keys from the shared `config.json` (defaults shown). Older files, including those with `windows_taskbar_embed`, do not need conversion. The CLI and Plasma widget retain their existing sensor output formats.
 
 ```json
 {
+  "update_interval_ms": 2000,
   "ui_mode": "island",
   "show_mascot": true,
   "persona": "cute",
@@ -296,15 +360,23 @@ The standalone app reads these optional keys from the shared `config.json` (defa
 
 `ui_mode` accepts `island` or `floating`. `smart_mode` accepts `off`, `auto`, `work`, `gaming`, `presentation` or `battery`.
 
+</details>
+
 ## Sensor Support Notes
 
-- **Linux:** Full `/proc` & `/sys` (`hwmon`, `drm`, `power_supply`, `thermal`) + `libnvidia-ml.so.1` (runtime-suspended hybrid NVIDIA dGPUs stay asleep in D3cold).
-- **Windows:** Native Win32/PDH/IP Helper (`GetSystemTimes`, `CallNtPowerInformation`, `GlobalMemoryStatusEx`, `GetSystemPowerStatus`, `GetIfTable2`, `GetAdaptersAddresses`, `GetDiskFreeSpaceExW`, `GetTickCount64`), `nvml.dll` for NVIDIA GPUs, PDH fallback for non-NVIDIA GPU 3D usage & disk read/write rates, and ACPI thermal zones where exposed. Note: CPU/motherboard/fan temps on Windows require a kernel driver if not exposed by ACPI; unavailable sensors are omitted cleanly.
+| Platform | Data sources and limits |
+| --- | --- |
+| Linux | Momo reads `/proc` and `/sys` for CPU, memory, storage, network, battery, thermal and fan data. NVIDIA monitoring uses `libnvidia-ml.so.1`. By default, Momo avoids waking a suspended hybrid GPU. |
+| Windows | Momo uses Windows APIs and performance counters for system, network, disk and GPU readings. NVIDIA monitoring uses `nvml.dll`. Temperature readings depend on what the firmware exposes through ACPI. |
+
+Run `momo sensors` to see which sensors Momo discovered on your machine. An unavailable sensor is omitted. A missing value does not mean zero.
 
 ## Troubleshooting
 
 | Symptom | Check first |
 | --- | --- |
+| The pill disappears after a few seconds | Hover over the small tab at the top of the screen. Check [Visibility](#smart-hide-and-peek) and [Smart profiles](#smart-profiles) if this happens in fullscreen. |
+| Linux launcher has a generic icon | Check for `${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/momo-app.svg`. Repeat your original installation method if it is missing. |
 | Momo closes with the terminal | Use the installed **Momo System Monitor** launcher instead of starting the foreground process in a shell. |
 | Launching again does nothing | Check the tray. A second launch in the same session and config directory exits. The OS releases the lock after a crash; leave the lock file in place. |
 | No tray icon on Linux | Check for a StatusNotifier host or desktop extension. Avoid `--minimized` without a working tray. |
@@ -355,15 +427,21 @@ Momo/
 ├── integrations/               # Ready-to-use configs (Waybar, Polybar, XFCE GenMon, .desktop)
 ├── .github/workflows/ci.yml    # Automated Linux + Windows build & test CI
 ├── docs/screenshots/           # Standalone app captures used in this README
+├── packaging/                  # Archive builders, installers and lifecycle tests
 ├── install.sh
 └── uninstall.sh
 ```
 
 ## Uninstall
 
-For **source installs**, quit Momo first. On Linux, run `bash uninstall.sh` from the checkout. This removes the user binaries, launcher, Momo-managed autostart entry and Plasma integration. It also prompts for sudo if the system QML plugin is installed. The script leaves your configuration and media files in place.
+Disable **Start Momo at login**, quit Momo and stop any running CLI streams. Choose the row that matches your installation. Preferences, local covers and lyrics remain in the configuration directory.
 
-For portable Windows copies, disable **Start Momo at login**, quit the app and remove the portable files. Keep the config directory if you want to reuse your preferences.
+| Installation | Removal |
+| --- | --- |
+| Linux package | Run `bash install-linux.sh --uninstall` from the extracted archive. The installer preserves modified files. |
+| Linux source | Run `bash uninstall.sh` from the checkout. It also removes the Plasma integration and requests sudo if the system QML plugin is present. |
+| Windows installer | Open **Settings → Apps**, find **Momo Living Notch** and select **Uninstall**. |
+| Portable Windows | Remove the folder containing the extracted binaries. |
 
 ## License
 

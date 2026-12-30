@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128"><title>Momo</title><defs>
+<linearGradient id="shell" x2=".78" y2="1"><stop stop-color="#83FFF1"/><stop offset=".52" stop-color="#30D9FF"/><stop offset="1" stop-color="#7285FF"/></linearGradient>
+</defs>
+<g fill="url(#shell)">
+<path d="M12 50L22 24Q27 11 39 18L59 31Q64 34 69 31L89 18Q101 11 106 24L116 50Q120 60 120 73C120 101 101 113 64 113S8 101 8 73Q8 60 12 50Z"/>
+</g>
+<path fill="#10152D" d="M22 72C22 51 37 45 64 45S106 51 106 72S91 100 64 100S22 93 22 72Z"/>
+<g fill="#64F5FF"><rect x="40" y="60" width="13" height="24" rx="6.5"/><rect x="75" y="60" width="13" height="24" rx="6.5"/></g>
+<g fill="#A896FF" stroke="#10152D" stroke-width="5"><rect x="3" y="55" width="16" height="34" rx="8"/><rect x="109" y="55" width="16" height="34" rx="8"/></g></svg>

@@ -23,6 +23,8 @@ def payload(platform, bin_dir):
     for prog in ("momo", "momo-app"):
         name = prog + (".exe" if platform == "windows" else "")
         files[name] = bin_dir / name
+    if platform == "windows":
+        files["momo.ico"] = ROOT / "crates/momo-app/assets/momo.ico"
     if platform == "linux":
         files["install-linux.sh"] = ROOT / "packaging/install-linux.sh"
         tracked = (
@@ -38,6 +40,9 @@ def payload(platform, bin_dir):
         )
         for name in [
             "README.md",
+            "crates/momo-app/assets/momo-light.svg",
+            "crates/momo-app/assets/momo-dark.svg",
+            "plasmoid/contents/icons/momo.svg",
             "qml-plugin/qmldir",
             "qml-plugin/libmomoqml.so",
             *tracked,

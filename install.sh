@@ -40,6 +40,7 @@ echo "==> Installing CLI & standalone app -> $HOME/.local/bin"
 mkdir -p "$(dirname "$BIN_DEST")" "$(dirname "$DESKTOP_DEST")"
 install -m 755 "$ROOT_DIR/target/release/momo" "$BIN_DEST"
 install -m 755 "$ROOT_DIR/target/release/momo-app" "$APP_DEST"
+install -Dm644 "$ROOT_DIR/plasmoid/contents/icons/momo.svg" "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/momo-app.svg"
 launcher=$(mktemp "${DESKTOP_DEST}.XXXXXX")
 trap 'rm -f "$launcher"' EXIT
 "$APP_DEST" --print-desktop-entry > "$launcher"

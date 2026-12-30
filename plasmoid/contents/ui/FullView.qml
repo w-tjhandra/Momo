@@ -58,7 +58,7 @@ ColumnLayout {
         spacing: Kirigami.Units.smallSpacing
 
         Kirigami.Icon {
-            source: "utilities-system-monitor"
+            source: Qt.resolvedUrl("../icons/momo.svg")
             implicitWidth: Kirigami.Units.iconSizes.smallMedium
             implicitHeight: Kirigami.Units.iconSizes.smallMedium
         }

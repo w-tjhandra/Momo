@@ -3,7 +3,7 @@
     "Id": "org.kde.plasma.momo",
     "Name": "Momo",
     "Description": "Ultra-fast Rust-powered live system vitals in your KDE Plasma 6 panel (KVitals remake)",
-    "Icon": "utilities-system-monitor",
+    "Icon": "momo-app",
     "Category": "System Information",
     "Authors": [
       {

@@ -50,8 +50,21 @@ impl ksni::Tray for LinuxTray {
         "Momo System Monitor".into()
     }
 
-    fn icon_name(&self) -> String {
-        "utilities-system-monitor".into()
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        static ICON: std::sync::OnceLock<ksni::Icon> = std::sync::OnceLock::new();
+        let icon = ICON.get_or_init(|| {
+            let mut icon = crate::app_icon(64);
+            // StatusNotifierItem expects ARGB in network byte order.
+            for pixel in icon.rgba.chunks_exact_mut(4) {
+                pixel.rotate_right(1);
+            }
+            ksni::Icon {
+                width: icon.width as i32,
+                height: icon.height as i32,
+                data: icon.rgba,
+            }
+        });
+        vec![icon.clone()]
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
@@ -136,26 +149,8 @@ pub fn spawn_tray(
 
 #[cfg(windows)]
 fn make_default_icon() -> Option<tray_icon::Icon> {
-    let size = 16usize;
-    let mut rgba = Vec::with_capacity(size * size * 4);
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - 7.5;
-            let dy = y as f32 - 7.5;
-            let d = (dx * dx + dy * dy).sqrt();
-            if d <= 6.5 {
-                let inner = d <= 3.5;
-                if inner {
-                    rgba.extend_from_slice(&[56, 189, 248, 255]);
-                } else {
-                    rgba.extend_from_slice(&[30, 41, 59, 255]);
-                }
-            } else {
-                rgba.extend_from_slice(&[0, 0, 0, 0]);
-            }
-        }
-    }
-    tray_icon::Icon::from_rgba(rgba, size as u32, size as u32).ok()
+    let icon = crate::app_icon(32);
+    tray_icon::Icon::from_rgba(icon.rgba, icon.width, icon.height).ok()
 }
 
 #[cfg(windows)]

@@ -16,8 +16,9 @@ bin=${HOME:?}/.local/bin
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 [[ $HOME == /* && $data == /* ]] || fail 'HOME and XDG_DATA_HOME must be absolute.'
 entry=$data/applications/momo-app.desktop
+icon=$data/icons/hicolor/scalable/apps/momo-app.svg
 receipt=$data/momo/linux-install.sha256
-targets=("$bin/momo" "$bin/momo-app" "$entry")
+targets=("$bin/momo" "$bin/momo-app" "$entry" "$icon")
 
 # Only store hashes, never paths to execute or delete from a manifest.
 hash() {
@@ -29,7 +30,8 @@ old=()
 if [[ -e $receipt || -L $receipt ]]; then
     [[ -f $receipt && ! -L $receipt ]] || fail "Unsafe receipt: $receipt"
     mapfile -t old < "$receipt"
-    [[ ${#old[@]} == 3 ]] || fail "Invalid receipt: $receipt"
+    # Older releases did not install an icon.
+    [[ ${#old[@]} == 3 || ${#old[@]} == 4 ]] || fail "Invalid receipt: $receipt"
     for digest in "${old[@]}"; do
         [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail "Invalid receipt: $receipt"
     done
@@ -51,11 +53,11 @@ if [[ ${1-} == --uninstall ]]; then
     exit 0
 fi
 
-for name in momo momo-app LICENSE; do
+for name in momo momo-app LICENSE plasmoid/contents/icons/momo.svg; do
     [[ -f $src/$name && -s $src/$name ]] || fail "Missing or empty: $src/$name"
 done
 [[ -d $src/licenses ]] || fail "Missing: $src/licenses"
-mkdir -p -- "$bin" "${entry%/*}" "${receipt%/*}"
+mkdir -p -- "$bin" "${entry%/*}" "${receipt%/*}" "${icon%/*}"
 # Stage on each destination filesystem so rename never truncates a running binary.
 destinations=("${targets[@]}" "$receipt")
 staged=()
@@ -89,7 +91,8 @@ for file in "${destinations[@]}"; do
 done
 install -m755 -- "$src/momo" "${staged[0]}"
 install -m755 -- "$src/momo-app" "${staged[1]}"
-install -m600 -- /dev/null "${staged[3]}"
+install -m644 -- "$src/plasmoid/contents/icons/momo.svg" "${staged[3]}"
+install -m600 -- /dev/null "${staged[4]}"
 # Catch incompatible builds or missing libraries before replacing either binary.
 "${staged[1]}" --print-desktop-entry > "${staged[2]}"
 grep -Fxq 'X-Momo-Managed=true' "${staged[2]}" || fail 'Invalid desktop entry.'
@@ -100,8 +103,9 @@ mv -fT -- "${staged[1]}" "$bin/momo-app"
 grep -Fxq 'X-Momo-Managed=true' "${staged[2]}" || fail 'Invalid desktop entry.'
 chmod 644 "${staged[2]}"
 mv -fT -- "${staged[0]}" "$bin/momo"
+mv -fT -- "${staged[3]}" "$icon"
 mv -fT -- "${staged[2]}" "$entry"
-for file in "${targets[@]}"; do hash "$file"; done > "${staged[3]}"
-mv -fT -- "${staged[3]}" "$receipt"
+for file in "${targets[@]}"; do hash "$file"; done > "${staged[4]}"
+mv -fT -- "${staged[4]}" "$receipt"
 publishing=0
 printf 'Installed Momo in %s\nLauncher: %s\n' "$bin" "$entry"

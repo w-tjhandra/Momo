@@ -1,4 +1,6 @@
 Unicode true
+Icon "momo.ico"
+UninstallIcon "momo.ico"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 !include "x64.nsh"
@@ -37,6 +39,7 @@ Function .onInit
     ${EndIf}
     IfFileExists "$INSTDIR\momo.exe" conflict
     IfFileExists "$INSTDIR\momo-app.exe" conflict
+    IfFileExists "$INSTDIR\momo.ico" conflict
     IfFileExists "$INSTDIR\Uninstall.exe" conflict
     IfFileExists "$INSTDIR\LICENSE" conflict
     IfFileExists "$INSTDIR\licenses\Manrope-OFL.txt" conflict
@@ -54,6 +57,7 @@ Section "Momo"
     SetOutPath "$INSTDIR"
     SetOverwrite on
     File "momo-app.exe"
+    File "momo.ico"
     File "momo.exe"
     File "LICENSE"
     SetOutPath "$INSTDIR\licenses"
@@ -61,10 +65,10 @@ Section "Momo"
     File "licenses\Nunito-OFL.txt"
     SetOutPath "$INSTDIR"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
-    CreateShortcut "$SMPROGRAMS\Momo System Monitor.lnk" "$INSTDIR\momo-app.exe"
+    CreateShortcut "$SMPROGRAMS\Momo System Monitor.lnk" "$INSTDIR\momo-app.exe" "" "$INSTDIR\momo.ico"
     WriteRegStr HKCU "${UninstallKey}" "DisplayName" "Momo Living Notch"
     WriteRegStr HKCU "${UninstallKey}" "DisplayVersion" "${VERSION}"
-    WriteRegStr HKCU "${UninstallKey}" "DisplayIcon" "$INSTDIR\momo-app.exe"
+    WriteRegStr HKCU "${UninstallKey}" "DisplayIcon" "$INSTDIR\momo.ico"
     WriteRegStr HKCU "${UninstallKey}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegDWORD HKCU "${UninstallKey}" "NoModify" 1
     WriteRegDWORD HKCU "${UninstallKey}" "NoRepair" 1
@@ -75,6 +79,7 @@ Section "Uninstall"
     SetRegView 64
     ClearErrors
     Delete "$INSTDIR\momo-app.exe"
+    Delete "$INSTDIR\momo.ico"
     Delete "$INSTDIR\momo.exe"
     ${If} ${Errors}
         MessageBox MB_ICONSTOP "Quit Momo and the CLI before uninstalling." /SD IDOK
