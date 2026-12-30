@@ -443,6 +443,13 @@ Disable **Start Momo at login**, quit Momo and stop any running CLI streams. Cho
 | Windows installer | Open **Settings → Apps**, find **Momo Living Notch** and select **Uninstall**. |
 | Portable Windows | Remove the folder containing the extracted binaries. |
 
+## Acknowledgements
+
+Thanks to the creators of two projects that inspired Momo.
+
+- [KVitals](https://kvitals.dev/) inspired the way Momo displays live system readings in the KDE Plasma panel.
+- [Nusa](https://nusalabs.app/) inspired Momo’s expandable pill at the top of the screen through its notch design for Windows.
+
 ## License
 
 [GPL-3.0-or-later](LICENSE). The standalone app embeds Nunito for labels and Manrope for tabular readings. Both fonts are distributed under the SIL Open Font License 1.1; see [font licenses](crates/momo-app/fonts/). No separate font installation is required.
