@@ -5,6 +5,8 @@
   </picture>
 </h1>
 
+<p align="center">Created by <strong>daemonode</strong> · <a href="https://yapp.ink/daemonode">Support daemonode on Yapp</a></p>
+
 **Momo is a desktop system monitor for Windows 10/11 and Linux.** Keep CPU load, memory use and temperature in a small strip at the top of your screen. Click it to see the last minute of activity, check which sensor crossed a limit, control music or start a focus timer.
 
 [Install](#installation) · [First steps](#first-steps) · [Controls](#controls) · [CLI](#cli-usage) · [Settings](#shared-configuration) · [Troubleshooting](#troubleshooting) · [Development](#development)

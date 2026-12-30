@@ -1346,6 +1346,13 @@ impl MomoApp {
                 )
                 .sense(egui::Sense::drag()),
             );
+            ui.hyperlink_to(
+                RichText::new(concat!("Support ", env!("CARGO_PKG_AUTHORS")))
+                    .size(13.)
+                    .color(theme::PINK),
+                "https://yapp.ink/daemonode",
+            )
+            .on_hover_text("Support Momo’s creator on Yapp (opens in browser)");
             if self.config.ui_mode == UiMode::Floating && title.drag_started() {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
